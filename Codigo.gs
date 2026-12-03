@@ -16,7 +16,7 @@
  */
 
 /** Versão deste arquivo — o painel compara com a versão da interface. */
-const CODIGO_VERSAO = '2.95.2';
+const CODIGO_VERSAO = '2.95.3';
 
 const CONFIG = {
   ID_BASE:        '1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8',
@@ -11475,4 +11475,56 @@ function salvarColunasTransacoes(token, tipo, colunas) {
     else PropertiesService.getScriptProperties().setProperty(chave, JSON.stringify(lista));
     return { ok: true, colunas: lista };
   } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+}
+
+
+/**
+ * RESUMO DE OS DO ANO — rodar no editor (Executar → resumoOSDoAno).
+ * Mostra no log, para o ano corrente (ou o ano passado no parâmetro):
+ *  1) aba OS: quantas OS do ano têm valor aprovado (> 0), a soma aprovada e a quebra por status;
+ *  2) OrçamentosDB: quantas OS foram faturadas nas competências do ano e o total faturado.
+ */
+function resumoOSDoAno(ano) {
+  ano = Number(ano) || Number(Utilities.formatDate(new Date(), CONFIG.FUSO, 'yyyy'));
+  const fmt = v => 'R$ ' + (Math.round(v * 100) / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const linhas = ['=== OS de ' + ano + ' ==='];
+
+  // 1) aba OS — data da OS no ano e valor aprovado > 0
+  const tab = _abaPorCabecalho_(SpreadsheetApp.openById(CONFIG.ID_BASE), CONFIG.ABA_OS_PENDENTES, ['OS', 'Placa', 'Orçado', 'Status']);
+  if (!tab) linhas.push('Aba OS não encontrada.');
+  else {
+    const porStatus = {}, vistas = {};
+    let qtd = 0, soma = 0, semData = 0;
+    _linhasComoObjetos_(tab).forEach(o => {
+      const os = String(_txt_(o['OS'])).replace(/\D/g, '');
+      if (!os || vistas[os]) return;
+      const dia = _diaISO_(o['Data']);
+      if (!dia) { semData++; return; }
+      if (dia.slice(0, 4) !== String(ano)) return;
+      const aprovado = _num_(o['Aprovado']) || 0;
+      if (aprovado <= 0) return;
+      vistas[os] = true; qtd++; soma += aprovado;
+      const st = _txt_(o['Status']) || '(sem status)';
+      porStatus[st] = porStatus[st] || { qtd: 0, valor: 0 };
+      porStatus[st].qtd++; porStatus[st].valor += aprovado;
+    });
+    linhas.push('', '1) Aba OS — OS com valor aprovado e data em ' + ano + ': ' + qtd + ' OS · ' + fmt(soma));
+    Object.keys(porStatus).sort((a, b) => porStatus[b].valor - porStatus[a].valor)
+      .forEach(s => linhas.push('   ' + s + ': ' + porStatus[s].qtd + ' OS · ' + fmt(porStatus[s].valor)));
+    if (semData) linhas.push('   (' + semData + ' linha(s) sem data foram ignoradas)');
+  }
+
+  // 2) OrçamentosDB — faturadas nas competências do ano
+  const d = _dadosFatura_();
+  let qtdF = 0, somaF = 0;
+  const porComp = [];
+  Object.keys(d.porComp).filter(c => c.slice(-4) === String(ano)).sort().forEach(c => {
+    const itens = d.porComp[c], v = itens.reduce((s, i) => s + i.valor, 0);
+    qtdF += itens.length; somaF += v; porComp.push('   ' + c + ': ' + itens.length + ' OS · ' + fmt(v));
+  });
+  linhas.push('', '2) OrçamentosDB — OS faturadas nas competências de ' + ano + ': ' + qtdF + ' OS · ' + fmt(somaF));
+  porComp.forEach(l => linhas.push(l));
+
+  Logger.log(linhas.join('\n'));
+  return linhas.join('\n');
 }
