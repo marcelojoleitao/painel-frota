@@ -16,7 +16,7 @@
  */
 
 /** Versão deste arquivo — o painel compara com a versão da interface. */
-const CODIGO_VERSAO = '2.95.3';
+const CODIGO_VERSAO = '2.95.4';
 
 const CONFIG = {
   ID_BASE:        '1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8',
@@ -1033,11 +1033,21 @@ function anexarDocumento(token, placa, tipo, base64, nomeArquivo) {
     if (alvo.linha < 0) return { ok: false, erro: 'Placa ' + placa + ' não encontrada.' };
 
     const bytes = Utilities.base64Decode(base64);
-    const pasta = DriveApp.getFolderById(idPasta);
     const nome = placa + doc.sufixo + '.pdf';
-    const iguais = pasta.getFilesByName(nome);
-    while (iguais.hasNext()) { try { iguais.next().setTrashed(true); } catch (e) {} }
-    const arq = pasta.createFile(Utilities.newBlob(bytes, 'application/pdf', nome));
+    // Erro de Drive explicado: "Acesso negado: DriveApp" sozinho não diz qual
+    // pasta nem qual conta — e quase sempre é pasta compartilhada sem edição.
+    const contaPainel = (() => { try { return Session.getEffectiveUser().getEmail(); } catch (e) { return 'a conta que implantou o painel'; } })();
+    let pasta, arq;
+    try { pasta = DriveApp.getFolderById(idPasta); }
+    catch (e) { return { ok: false, erro: 'Sem acesso à pasta de ' + doc.rotulo + ' no Drive (' + idPasta + '). Compartilhe a pasta com ' + contaPainel + ' como Editor. [' + (e.message || e) + ']' }; }
+    try {
+      const iguais = pasta.getFilesByName(nome);
+      while (iguais.hasNext()) { try { iguais.next().setTrashed(true); } catch (e) {} }
+      arq = pasta.createFile(Utilities.newBlob(bytes, 'application/pdf', nome));
+    } catch (e) {
+      return { ok: false, erro: 'A conta do painel (' + contaPainel + ') consegue ver a pasta "' + pasta.getName() + '", mas não gravar nela. ' +
+        'O dono da pasta precisa dar acesso de Editor a essa conta. [' + (e.message || e) + ']' };
+    }
     try { arq.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) {}
     const link = 'https://drive.google.com/file/d/' + arq.getId() + '/view?usp=sharing';
     aba.getRange(alvo.linha, info.col).setValue(link);
@@ -1137,11 +1147,24 @@ function autorizarDriveEscrita() {
       copia.setTrashed(true);
     } catch (e) { Logger.log('Copiar modelo FALHOU: ' + e); }
   }
-  [['PASTA_FOTOS', 'fotos'], ['PASTA_CRLV', 'CRLVs'], ['PASTA_DOCS_PAGAMENTO', 'documentos de pagamento']].forEach(par => {
+  // Testa LEITURA e GRAVAÇÃO em cada pasta: anexar documento precisa gravar,
+  // e uma pasta compartilhada só como leitor passa na leitura e falha no anexo.
+  [['PASTA_FOTOS', 'fotos'], ['PASTA_CRLV', 'CRLVs'], ['PASTA_TOMBAMENTO', 'termos de tombamento'],
+   ['PASTA_DOCS_PAGAMENTO', 'documentos de pagamento']].forEach(par => {
     const id = CONFIG[par[0]];
     if (!id) { Logger.log('Pasta de ' + par[1] + ': não configurada'); return; }
-    try { Logger.log('Pasta de ' + par[1] + ': ' + DriveApp.getFolderById(id).getName() + ' — acessível'); }
-    catch (e) { Logger.log('Pasta de ' + par[1] + ': SEM ACESSO (' + e + ')'); }
+    let pasta;
+    try { pasta = DriveApp.getFolderById(id); }
+    catch (e) { Logger.log('Pasta de ' + par[1] + ': SEM ACESSO NEM PARA LER (' + e + ') — compartilhe a pasta com ' + Session.getEffectiveUser().getEmail() + ' como Editor'); return; }
+    let dono = '?';
+    try { dono = pasta.getOwner() ? pasta.getOwner().getEmail() : '(drive compartilhado)'; } catch (e) {}
+    try {
+      const t = pasta.createFile('teste-gravacao-painel.txt', 'ok', MimeType.PLAIN_TEXT);
+      t.setTrashed(true);
+      Logger.log('Pasta de ' + par[1] + ' "' + pasta.getName() + '" (dono: ' + dono + '): leitura e GRAVAÇÃO OK');
+    } catch (e) {
+      Logger.log('Pasta de ' + par[1] + ' "' + pasta.getName() + '" (dono: ' + dono + '): lê, mas NÃO GRAVA (' + e + ') — o dono precisa dar acesso de EDITOR a ' + Session.getEffectiveUser().getEmail());
+    }
   });
   // Documentos: necessário para preencher os modelos
   try {
