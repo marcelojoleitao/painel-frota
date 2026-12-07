@@ -16,7 +16,7 @@
  */
 
 /** Versão deste arquivo — o painel compara com a versão da interface. */
-const CODIGO_VERSAO = '2.95.4';
+const CODIGO_VERSAO = '2.95.5';
 
 const CONFIG = {
   ID_BASE:        '1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8',
@@ -720,11 +720,18 @@ function _detranBaixarCrlvPdf_(sess, crv, cod) {
 
 /** Salva o PDF na pasta de CRLVs com o nome PLACA.pdf (apaga homônimo antes, como no Python). */
 function _salvarCrlvDrive_(placa, bytes) {
-  const pasta = DriveApp.getFolderById(CONFIG.PASTA_CRLV);
   const nome = placa + '.pdf';
-  const iguais = pasta.getFilesByName(nome);
-  while (iguais.hasNext()) { try { iguais.next().setTrashed(true); } catch (e) {} }
-  const arq = pasta.createFile(Utilities.newBlob(bytes, 'application/pdf', nome));
+  const conta = (() => { try { return Session.getEffectiveUser().getEmail(); } catch (e) { return 'a conta que implantou o painel'; } })();
+  let pasta, arq;
+  try { pasta = DriveApp.getFolderById(CONFIG.PASTA_CRLV); }
+  catch (e) { throw new Error('Sem acesso à pasta de CRLVs no Drive (' + CONFIG.PASTA_CRLV + '). Compartilhe a pasta com ' + conta + ' como Editor. [' + (e.message || e) + ']'); }
+  try {
+    const iguais = pasta.getFilesByName(nome);
+    while (iguais.hasNext()) { try { iguais.next().setTrashed(true); } catch (e) {} }
+    arq = pasta.createFile(Utilities.newBlob(bytes, 'application/pdf', nome));
+  } catch (e) {
+    throw new Error('A conta do painel (' + conta + ') vê a pasta de CRLVs "' + pasta.getName() + '", mas não consegue gravar nela. O dono da pasta precisa dar acesso de Editor a essa conta. [' + (e.message || e) + ']');
+  }
   try { arq.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) {}
   return { id: arq.getId(), link: 'https://drive.google.com/file/d/' + arq.getId() + '/view?usp=sharing' };
 }
