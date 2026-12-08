@@ -11688,3 +11688,126 @@ function resumoOSDoAno(ano) {
   Logger.log(linhas.join('\n'));
   return linhas.join('\n');
 }
+
+
+/* ============================================================
+   MIGRAÇÃO DAS PASTAS CRLVs E TOMBAMENTO PARA A CONTA DO PAINEL
+   As pastas antigas ficam na conta contato@bwsconstrucoes (não dá
+   para transferir a propriedade entre organizações). Esta rotina,
+   rodada no editor pela conta do painel:
+     1. cria "Frota 16ª SPRF - Documentos" com as subpastas CRLVs e TOMBAMENTO;
+     2. compartilha as duas com a conta de serviço dos robôs Python (Editor);
+     3. COPIA os arquivos das pastas antigas (os originais não são tocados);
+     4. troca os links na ConsultaBD (Link CRLV, Link Tombamento) e na LeitorTombamento.
+   Retomável: cada execução trabalha ~4,5 min e para; rode de novo até
+   aparecer "MIGRAÇÃO CONCLUÍDA". O registro fica na aba MigracaoDocs.
+   ============================================================ */
+const MIGRACAO_DOCS = {
+  pastaMae: 'Frota 16ª SPRF - Documentos',
+  contaServico: 'python-453217@appspot.gserviceaccount.com',
+  origens: [
+    { tipo: 'CRLV', antiga: '1RAs2cZEE4MzQJHKRiYKZFLefYrQcSAcC', nova: 'CRLVs', chave: 'MIG_PASTA_CRLV' },
+    { tipo: 'TOMBAMENTO', antiga: '10cmAYIa8qoHnPCSoQJtJa7rleynhk0Nw', nova: 'TOMBAMENTO', chave: 'MIG_PASTA_TOMB' }
+  ],
+  limiteMs: 270000
+};
+
+function migrarPastasDocumentos() {
+  const inicio = Date.now();
+  const props = PropertiesService.getScriptProperties();
+  const ss = SpreadsheetApp.openById(CONFIG.ID_BASE);
+  const log = [];
+  const diga = t => { log.push(t); Logger.log(t); };
+  const tempoOk = () => Date.now() - inicio < MIGRACAO_DOCS.limiteMs;
+
+  // 1) Pastas novas (reaproveita as já criadas numa execução anterior)
+  let mae = null;
+  const idMae = props.getProperty('MIG_PASTA_MAE');
+  if (idMae) { try { mae = DriveApp.getFolderById(idMae); } catch (e) { mae = null; } }
+  if (!mae) { mae = DriveApp.createFolder(MIGRACAO_DOCS.pastaMae); props.setProperty('MIG_PASTA_MAE', mae.getId()); diga('Pasta criada: ' + MIGRACAO_DOCS.pastaMae); }
+  const destinos = {};
+  MIGRACAO_DOCS.origens.forEach(o => {
+    let f = null;
+    const id = props.getProperty(o.chave);
+    if (id) { try { f = DriveApp.getFolderById(id); } catch (e) { f = null; } }
+    if (!f) { f = mae.createFolder(o.nova); props.setProperty(o.chave, f.getId()); diga('Subpasta criada: ' + o.nova); }
+    try { f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) {}
+    // 2) conta de serviço como Editor (os robôs Python gravam aqui)
+    try {
+      const ja = f.getEditors().some(u => String(u.getEmail()).toLowerCase() === MIGRACAO_DOCS.contaServico);
+      if (!ja) { f.addEditor(MIGRACAO_DOCS.contaServico); diga(o.nova + ': compartilhada com ' + MIGRACAO_DOCS.contaServico + ' (Editor)'); }
+    } catch (e) { diga('ATENÇÃO — não consegui compartilhar ' + o.nova + ' com a conta de serviço: ' + e); }
+    destinos[o.tipo] = f;
+  });
+
+  // Registro (aba MigracaoDocs): id antigo → id novo
+  let reg = ss.getSheetByName('MigracaoDocs');
+  if (!reg) { reg = ss.insertSheet('MigracaoDocs'); reg.getRange(1, 1, 1, 6).setValues([['Tipo', 'Arquivo', 'ID antigo', 'ID novo', 'Link novo', 'Copiado em']]); reg.setFrozenRows(1); }
+  const mapa = {};
+  if (reg.getLastRow() > 1) reg.getRange(2, 1, reg.getLastRow() - 1, 4).getValues().forEach(l => { if (l[2] && l[3]) mapa[String(l[2])] = String(l[3]); });
+  const linkDe = id => 'https://drive.google.com/file/d/' + id + '/view?usp=sharing';
+  const copiar = (arq, tipo) => {
+    const nova = arq.makeCopy(arq.getName(), destinos[tipo]);
+    try { nova.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) {}
+    mapa[arq.getId()] = nova.getId();
+    reg.appendRow([tipo, arq.getName(), arq.getId(), nova.getId(), linkDe(nova.getId()), Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm:ss')]);
+  };
+
+  // 3) Copia tudo o que está nas pastas antigas
+  let copiados = 0, falhas = 0, pendentes = false;
+  for (const o of MIGRACAO_DOCS.origens) {
+    const it = DriveApp.getFolderById(o.antiga).getFiles();
+    while (it.hasNext()) {
+      const arq = it.next();
+      if (mapa[arq.getId()]) continue;
+      try { if (arq.isTrashed()) continue; } catch (e) {}
+      if (!tempoOk()) { pendentes = true; break; }
+      try { copiar(arq, o.tipo); copiados++; }
+      catch (e) { falhas++; diga('Falha ao copiar ' + arq.getName() + ': ' + e); }
+    }
+    if (pendentes) break;
+  }
+  diga('Arquivos copiados nesta execução: ' + copiados + (falhas ? ' | falhas: ' + falhas : '') + ' | total no registro: ' + Object.keys(mapa).length);
+  if (pendentes) { diga('Tempo esgotado — RODE DE NOVO para continuar a cópia.'); return log.join('\n'); }
+
+  // 4) Troca os links na ConsultaBD e na LeitorTombamento
+  const idDoLink = v => (String(v || '').match(/\/d\/([a-zA-Z0-9_-]{20,})/) || String(v || '').match(/[?&]id=([a-zA-Z0-9_-]{20,})/) || [])[1];
+  const trocarColuna = (aba, col, tipo, rotulo) => {
+    const n = aba.getLastRow(); if (n < 2) return 0;
+    const faixa = aba.getRange(2, col, n - 1, 1);
+    const vals = faixa.getValues(), formulas = faixa.getFormulas();
+    let trocas = 0;
+    for (let i = 0; i < vals.length; i++) {
+      if (formulas[i][0]) continue;
+      const id = idDoLink(vals[i][0]); if (!id) continue;
+      if (!mapa[id]) {
+        // arquivo ligado mas fora das pastas antigas: copia também, se ainda houver tempo
+        if (!tempoOk()) { pendentes = true; continue; }
+        try { copiar(DriveApp.getFileById(id), tipo); } catch (e) { diga(rotulo + ' linha ' + (i + 2) + ': não copiei ' + id + ' (' + e + ')'); continue; }
+      }
+      const novo = linkDe(mapa[id]);
+      if (vals[i][0] !== novo) { vals[i][0] = novo; trocas++; }
+    }
+    // grava a coluna inteira só se ela não tem fórmula; senão, célula a célula
+    if (trocas) {
+      if (!formulas.some(f => f[0])) faixa.setValues(vals);
+      else vals.forEach((v, i) => { if (!formulas[i][0]) aba.getRange(i + 2, col).setValue(v[0]); });
+    }
+    diga(rotulo + ': ' + trocas + ' link(s) trocado(s)');
+    return trocas;
+  };
+  const base = ss.getSheetByName(CONFIG.ABA_BASE);
+  const cab = base.getRange(1, 1, 1, base.getLastColumn()).getValues()[0].map(v => String(v || '').trim());
+  const idx = _mapearCampos_(cab);
+  if (idx.linkCrlv !== undefined) trocarColuna(base, idx.linkCrlv + 1, 'CRLV', 'ConsultaBD / Link CRLV');
+  if (idx.linkTomb !== undefined) trocarColuna(base, idx.linkTomb + 1, 'TOMBAMENTO', 'ConsultaBD / Link Tombamento');
+  const leitor = ss.getSheetByName('LeitorTombamento');
+  if (leitor) trocarColuna(leitor, 6, 'TOMBAMENTO', 'LeitorTombamento / Link PDF');
+  SpreadsheetApp.flush();
+  try { limparCache(); } catch (e) {}
+
+  if (pendentes) { diga('Tempo esgotado na troca de links — RODE DE NOVO.'); return log.join('\n'); }
+  diga('MIGRAÇÃO CONCLUÍDA.');
+  MIGRACAO_DOCS.origens.forEach(o => diga('Nova pasta ' + o.nova + ': ' + props.getProperty(o.chave)));
+  return log.join('\n');
+}
