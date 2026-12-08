@@ -74,7 +74,7 @@ function val(id) { const e = el(id); return e ? e.value : ''; }
 function ouvir(id, ev, fn) { const e = el(id); if (e) e.addEventListener(ev, fn); }
 
 /* ---------- Estado ---------- */
-const VERSAO_PAINEL = '2.95.5';
+const VERSAO_PAINEL = '2.96.0';
 const CHAVE_FILTROS_OCULTOS = 'painelFrotaFiltrosOcultos';
 const CHAVE_TOKEN = 'painel_frota_token';
 const ESTADO = {
@@ -3246,7 +3246,7 @@ function salvarAlteracoesOS() {
 /* ---------------- Documentos da viatura (CRLV e termo) ---------------- */
 const DOCS_VIATURA = [
   { tipo: 'crlv', campo: 'linkCrlv', rotulo: 'CRLV', dica: 'Documento do veículo. O painel lê o PDF, confere a placa e grava o Ano Exercício.' },
-  { tipo: 'tombamento', campo: 'linkTomb', rotulo: 'Termo de tombamento', dica: 'Termo de responsabilidade patrimonial.' }
+  { tipo: 'tombamento', campo: 'linkTomb', rotulo: 'Termo de tombamento', dica: 'Histórico do bem do SIPAC (PDF). O painel confere a placa, lê o tombamento e a unidade responsável e atualiza a ConsultaBD e a LeitorTombamento.' }
 ];
 
 function secaoDocumentosEdicao(v, porCampo) {

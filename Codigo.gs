@@ -16,7 +16,7 @@
  */
 
 /** Versão deste arquivo — o painel compara com a versão da interface. */
-const CODIGO_VERSAO = '2.95.5';
+const CODIGO_VERSAO = '2.96.0';
 
 const CONFIG = {
   ID_BASE:        '1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8',
@@ -89,14 +89,14 @@ const CONFIG = {
   // porque um script as preenche. O painel passa a ser mais um desses scripts,
   // então só elas ficam liberadas apesar da cor. Todo o resto segue a regra
   // normal: fórmula ou cor = bloqueado.
-  EDICAO_EXCECOES: ['fotoFD', 'fotoLE', 'fotoTR', 'fotoLD', 'linkCrlv', 'linkTomb'],
+  EDICAO_EXCECOES: ['fotoFD', 'fotoLE', 'fotoTR', 'fotoLD', 'linkCrlv', 'linkTomb', 'unidTomb'],
 
   // Fotos das viaturas (mesma pasta do consultas_detran.py)
   PASTA_FOTOS: '1RXE1xx0GPYZhtZAuWArmU9z7RVueOcUT',
   // CRLVs baixados/anexados (mesma pasta do consultas_detran.py)
   PASTA_CRLV: '1RAs2cZEE4MzQJHKRiYKZFLefYrQcSAcC',
   // Termos de tombamento (vazio = usa a pasta dos CRLVs)
-  PASTA_TOMBAMENTO: '',
+  PASTA_TOMBAMENTO: '10cmAYIa8qoHnPCSoQJtJa7rleynhk0Nw',   // pasta TOMBAMENTO (ao lado de CRLVs) — a mesma do leitor SIPAC
   // Registro das ações executadas pelo painel (aba criada automaticamente na planilha base)
   ABA_LOG: 'LogAcoes',
   // Fila de ações que dependem do DETRAN (executadas pelo trabalhador Python local)
@@ -1015,8 +1015,91 @@ function _crlvViatura_(token, placa, aplicar) {
  */
 const DOCUMENTOS_VIATURA = {
   crlv:       { rotulo: 'CRLV',                campo: 'linkCrlv', pasta: 'PASTA_CRLV',       sufixo: '' },
-  tombamento: { rotulo: 'Termo de tombamento', campo: 'linkTomb', pasta: 'PASTA_TOMBAMENTO', sufixo: ' - Tombamento' }
+  tombamento: { rotulo: 'Termo de tombamento', campo: 'linkTomb', pasta: 'PASTA_TOMBAMENTO', sufixo: '' }   // PLACA.pdf, como o leitor SIPAC
 };
+
+/** Placa e sua variação Mercosul (5º caractere 0-9 ↔ A-J), sem traço e em maiúsculas. */
+function _variacoesPlaca_(v) {
+  const p = String(v || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  if (p.length !== 7) return p ? [p] : [];
+  const letras = 'ABCDEFGHIJ';
+  const c = p.charAt(4);
+  if (/[0-9]/.test(c)) return [p, p.substring(0, 4) + letras.charAt(+c) + p.substring(5)];
+  const i = letras.indexOf(c);
+  return i >= 0 ? [p, p.substring(0, 4) + i + p.substring(5)] : [p];
+}
+
+/**
+ * Dados do histórico do bem do SIPAC (mesmas regras do leitor de tombamento):
+ *  tombamento — primeiro "Tombamento:" seguido de 6+ dígitos (ignora "Data do
+ *               Tombamento", "Unidade Gestora do Tombamento" e o tombamento antigo);
+ *  unidade    — "Unidade Resp.:";  placa — "PLACA: XXX0000" da especificação.
+ */
+function _lerTermoTombamento_(texto) {
+  const t = String(texto || '');
+  const pega = re => { const m = t.match(re); return m ? m[1].trim() : ''; };
+  return {
+    tombamento: pega(/\bTombamento:\s*(\d{6,})/),
+    unidade: pega(/Unidade Resp\.?:\s*([^\n\r]+)/),
+    placa: pega(/PLACA:\s*([A-Z]{3}-?[0-9][A-Z0-9][0-9]{2})/i).replace('-', '').toUpperCase(),
+    estado: pega(/Estado do Bem:\s*([^\n\r]+)/),
+    status: pega(/Status do Bem:\s*([^\n\r]+)/),
+    termoAtual: pega(/Termo\/Nota Atual:\s*([^\n\r]+)/),
+    localidade: pega(/Localidade:\s*([^\n\r]+)/)
+  };
+}
+
+/**
+ * Atualizações do termo de tombamento — o que o leitor SIPAC (Streamlit) faz:
+ *  • ConsultaBD "Unidade Tombamento" = "Unidade Resp. - Tombamento";
+ *  • "Tombamento" preenchido se estiver vazio; divergência só é avisada;
+ *  • aba LeitorTombamento: uma linha por placa (atualiza ou acrescenta).
+ * Devolve o texto que vai para o detalhe do aviso.
+ */
+function _aplicarTermoTombamento_(ss, aba, mapa, alvo, placa, termo, link) {
+  if (!termo) return '';
+  let txt = '';
+  const linhaV = aba.getRange(alvo.linha, 1, 1, aba.getLastColumn()).getValues()[0];
+  const valor = k => alvo.idx[k] !== undefined ? String(linhaV[alvo.idx[k]] || '').trim() : '';
+
+  const unidTomb = [termo.unidade, termo.tombamento].filter(x => x).join(' - ');
+  const infoU = mapa.porCampo.unidTomb;
+  if (unidTomb && infoU) {
+    if (infoU.editavel) {
+      aba.getRange(alvo.linha, infoU.col).setValue(unidTomb);
+      txt += ' • unidade: ' + termo.unidade;
+    } else txt += ' • coluna Unidade Tombamento bloqueada (' + infoU.motivo + ')';
+  }
+
+  const tombAtual = valor('tombamento').replace(/\D/g, '');
+  if (termo.tombamento) {
+    const infoT = mapa.porCampo.tombamento;
+    if (!tombAtual && infoT && infoT.editavel) { aba.getRange(alvo.linha, infoT.col).setValue(termo.tombamento); txt += ' • tombamento ' + termo.tombamento + ' gravado'; }
+    else if (tombAtual && tombAtual !== termo.tombamento) txt += ' • ATENÇÃO: a planilha tem o tombamento ' + tombAtual + ' e o termo traz ' + termo.tombamento;
+    else txt += ' • tombamento ' + termo.tombamento + ' confere';
+  }
+  if (termo.estado) txt += ' • ' + termo.estado;
+
+  try {
+    const cab = ['Placa', 'Tombamento', 'Unidade', 'Status', 'Data Consulta', 'Link PDF', 'Placa Utilizada',
+                 'Marca/Modelo', 'Observações', 'Unidade SIPAC', 'Status SIPAC'];
+    let aL = ss.getSheetByName('LeitorTombamento');
+    if (!aL) { aL = ss.insertSheet('LeitorTombamento'); aL.getRange(1, 1, 1, cab.length).setValues([cab]); }
+    const linha = [placa, tombAtual || termo.tombamento, termo.unidade, 'OK',
+      Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm:ss'), link, termo.placa || placa,
+      valor('modelo'), valor('obs'), valor('unidade'), valor('status')];
+    const n = aL.getLastRow();
+    let destino = -1;
+    if (n > 1) {
+      const alvoP = _variacoesPlaca_(placa);
+      const placas = aL.getRange(2, 1, n - 1, 1).getValues();
+      for (let i = 0; i < placas.length; i++) if (alvoP.indexOf(String(placas[i][0] || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase()) >= 0) { destino = i + 2; break; }
+    }
+    if (destino < 0) destino = Math.max(n + 1, 2);
+    aL.getRange(destino, 1, 1, cab.length).setValues([linha]);
+  } catch (e) { txt += ' • LeitorTombamento não atualizada (' + (e.message || e) + ')'; }
+  return txt;
+}
 
 function anexarDocumento(token, placa, tipo, base64, nomeArquivo) {
   const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
@@ -1041,6 +1124,27 @@ function anexarDocumento(token, placa, tipo, base64, nomeArquivo) {
 
     const bytes = Utilities.base64Decode(base64);
     const nome = placa + doc.sufixo + '.pdf';
+
+    // Termo de tombamento (histórico do bem do SIPAC): lê ANTES de gravar, para
+    // recusar o PDF de outra viatura em vez de sobrescrever o termo certo.
+    let termo = null, avisoLeitura = '';
+    if (tipo === 'tombamento') {
+      try { termo = _lerTermoTombamento_(_pdfTexto_(bytes)); }
+      catch (e) { avisoLeitura = ' • leitura do PDF indisponível (' + (e.message || e) + ')'; }
+      if (termo && !termo.tombamento && !termo.unidade) {
+        return { ok: false, erro: 'O PDF não parece ser o histórico do bem do SIPAC (não encontrei "Tombamento:" nem "Unidade Resp.:").' };
+      }
+      if (termo && termo.placa) {
+        const linhaV = aba.getRange(alvo.linha, 1, 1, aba.getLastColumn()).getValues()[0];
+        const aceitas = _variacoesPlaca_(placa)
+          .concat(alvo.idx.placaMerc !== undefined ? _variacoesPlaca_(linhaV[alvo.idx.placaMerc]) : [])
+          .concat(alvo.idx.placaRes !== undefined ? _variacoesPlaca_(linhaV[alvo.idx.placaRes]) : []);
+        if (aceitas.indexOf(termo.placa) < 0) {
+          return { ok: false, erro: 'Este termo é da placa ' + termo.placa + ', não da ' + placa + '. Nada foi gravado.' };
+        }
+      }
+    }
+    const linkAnterior = String(aba.getRange(alvo.linha, info.col).getValue() || '').trim();
     // Erro de Drive explicado: "Acesso negado: DriveApp" sozinho não diz qual
     // pasta nem qual conta — e quase sempre é pasta compartilhada sem edição.
     const contaPainel = (() => { try { return Session.getEffectiveUser().getEmail(); } catch (e) { return 'a conta que implantou o painel'; } })();
@@ -1060,6 +1164,12 @@ function anexarDocumento(token, placa, tipo, base64, nomeArquivo) {
     aba.getRange(alvo.linha, info.col).setValue(link);
 
     let detalhe = doc.rotulo + ' anexado' + (nomeArquivo ? ' (' + nomeArquivo + ')' : '');
+    if (tipo === 'tombamento') {
+      detalhe += avisoLeitura + _aplicarTermoTombamento_(p.ss, aba, mapa, alvo, placa, termo, link);
+      // como o leitor SIPAC: o PDF anterior sai do Drive quando o link muda
+      const idAnt = (linkAnterior.match(/\/d\/([a-zA-Z0-9_-]{10,})/) || [])[1];
+      if (idAnt && idAnt !== arq.getId()) { try { DriveApp.getFileById(idAnt).setTrashed(true); } catch (e) {} }
+    }
     if (tipo === 'crlv') {
       try {
         const texto = _pdfTexto_(bytes);
