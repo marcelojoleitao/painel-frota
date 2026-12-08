@@ -16,7 +16,7 @@
  */
 
 /** Versão deste arquivo — o painel compara com a versão da interface. */
-const CODIGO_VERSAO = '2.96.0';
+const CODIGO_VERSAO = '2.97.0';
 
 const CONFIG = {
   ID_BASE:        '1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8',
@@ -1186,6 +1186,26 @@ function anexarDocumento(token, placa, tipo, base64, nomeArquivo) {
   } catch (e) {
     return { ok: false, erro: String(e.message || e) };
   } finally { trava.releaseLock(); }
+}
+
+/**
+ * Anexar documento a partir de um link do Google Drive: lê o PDF pelo ID do link
+ * e segue exatamente o caminho do upload (conferência, leitura e gravações).
+ * O arquivo original fica onde está; a pasta do documento recebe uma cópia.
+ */
+function anexarDocumentoPorLink(token, placa, tipo, link) {
+  const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
+  const t = String(link || '').trim();
+  const id = (t.match(/\/d\/([a-zA-Z0-9_-]{20,})/) || t.match(/[?&]id=([a-zA-Z0-9_-]{20,})/) || t.match(/^([a-zA-Z0-9_-]{20,})$/) || [])[1];
+  if (!id) return { ok: false, erro: 'Não reconheci o link. Use o link de compartilhamento do arquivo no Google Drive.' };
+  let arquivo;
+  try { arquivo = DriveApp.getFileById(id); }
+  catch (e) { return { ok: false, erro: 'A conta do painel não consegue abrir esse arquivo do Drive. Compartilhe o arquivo (ou a pasta) com ela, ou deixe "qualquer pessoa com o link". [' + (e.message || e) + ']' }; }
+  const tipoMime = String(arquivo.getMimeType() || '');
+  if (tipoMime !== 'application/pdf') return { ok: false, erro: 'O arquivo do link não é PDF (' + tipoMime + ').' };
+  if (arquivo.getSize() > 9 * 1024 * 1024) return { ok: false, erro: 'PDF acima de 9 MB.' };
+  const base64 = Utilities.base64Encode(arquivo.getBlob().getBytes());
+  return anexarDocumento(token, placa, tipo, base64, arquivo.getName() + ' (link do Drive)');
 }
 
 /** ANEXAR CRLV manual: recebe o PDF do navegador, salva como PLACA.pdf e grava o link. */

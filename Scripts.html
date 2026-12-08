@@ -74,7 +74,7 @@ function val(id) { const e = el(id); return e ? e.value : ''; }
 function ouvir(id, ev, fn) { const e = el(id); if (e) e.addEventListener(ev, fn); }
 
 /* ---------- Estado ---------- */
-const VERSAO_PAINEL = '2.96.0';
+const VERSAO_PAINEL = '2.97.0';
 const CHAVE_FILTROS_OCULTOS = 'painelFrotaFiltrosOcultos';
 const CHAVE_TOKEN = 'painel_frota_token';
 const ESTADO = {
@@ -1936,6 +1936,13 @@ function abrirFormViatura(placa) {
     if (inp.files && inp.files[0]) enviarDocumento(placa, inp.dataset.doc, inp.files[0]);
     inp.value = '';
   }));
+  document.querySelectorAll('#gaveta-corpo [data-doc-link-btn]').forEach(b => b.addEventListener('click', () => {
+    const tipo = b.dataset.docLinkBtn;
+    const campo = document.querySelector('#gaveta-corpo [data-doc-link="' + tipo + '"]');
+    const link = campo ? campo.value.trim() : '';
+    if (!/drive\.google\.com|docs\.google\.com|^[\w-]{20,}$/.test(link)) { toast('Cole um link do Google Drive.'); return; }
+    enviarDocumentoPorLink(placa, tipo, link, b, campo);
+  }));
   document.querySelectorAll('#gaveta-corpo [data-e]').forEach(i => i.addEventListener('input', () => {
     const fc = i.closest('.form-campo'); fc.classList.toggle('mudou', i.value !== fc.dataset.original);
   }));
@@ -3264,12 +3271,33 @@ function secaoDocumentosEdicao(v, porCampo) {
              <input type="file" accept="application/pdf" class="oculto" data-doc="${d.tipo}"></label>
            ${d.tipo === 'crlv' && atual ? `<button class="btn claro" id="btn-ler-crlv">Ler e preencher</button>` : ''}
          </div>
+         ${d.tipo === 'tombamento' ? `<div style="display:flex; gap:6px; margin-top:6px">
+           <input type="url" class="doc-link" data-doc-link="${d.tipo}" placeholder="ou cole o link do PDF no Google Drive" style="flex:1; min-width:0; padding:6px 8px; border:1px solid var(--borda); border-radius:6px; font:inherit; font-size:12px">
+           <button class="btn claro" data-doc-link-btn="${d.tipo}">Usar link</button></div>` : ''}
          <div class="foto-data doc-status" id="doc-status-${d.tipo}"></div>
          ${d.tipo === 'crlv' ? '<div id="crlv-resultado"></div>' : ''}`}
     </div>`;
   }).join('');
   return secao('Documentos', `<div class="docs-edicao">${cartoes}</div>
     <div class="cartao-dica">O arquivo vai para a pasta do Drive e o link entra na ConsultaBD. A versão anterior vai para a lixeira do Drive, de onde pode ser recuperada.</div>`);
+}
+
+/** Mesmo processamento do upload, com o PDF vindo de um link do Google Drive. */
+function enviarDocumentoPorLink(placa, tipo, link, botao, campo) {
+  const status = el('doc-status-' + tipo);
+  const diga = t => { if (status) status.textContent = t; };
+  diga('Lendo o arquivo do Drive…');
+  if (botao) botao.disabled = true;
+  const run = servidor('anexarDocumentoPorLink',
+    r => {
+      if (botao) botao.disabled = false;
+      if (!r || !r.ok) { diga(''); toast((r && r.erro) || 'Falha ao usar o link.', true); return; }
+      diga('Anexado ✓'); if (campo) campo.value = '';
+      toast(placa + ': ' + r.detalhe);
+      recarregarAposEdicao(placa);
+    },
+    e => { if (botao) botao.disabled = false; diga(''); toast('Erro: ' + (e && e.message ? e.message : e), true); });
+  if (run) run.anexarDocumentoPorLink(ESTADO.token, placa, tipo, link);
 }
 
 function enviarDocumento(placa, tipo, arquivo) {
