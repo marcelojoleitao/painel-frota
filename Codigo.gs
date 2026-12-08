@@ -16,7 +16,7 @@
  */
 
 /** Versão deste arquivo — o painel compara com a versão da interface. */
-const CODIGO_VERSAO = '2.97.1';
+const CODIGO_VERSAO = '2.98.0';
 
 const CONFIG = {
   ID_BASE:        '1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8',
@@ -94,9 +94,9 @@ const CONFIG = {
   // Fotos das viaturas (mesma pasta do consultas_detran.py)
   PASTA_FOTOS: '1RXE1xx0GPYZhtZAuWArmU9z7RVueOcUT',
   // CRLVs baixados/anexados (mesma pasta do consultas_detran.py)
-  PASTA_CRLV: '1RAs2cZEE4MzQJHKRiYKZFLefYrQcSAcC',
+  PASTA_CRLV: '1Kh3AM9sfoqmsCtU6WJfxIvQATvLOilID',   // Frota 16ª SPRF - Documentos/CRLVs (conta do painel; antiga: 1RAs2cZEE4MzQJHKRiYKZFLefYrQcSAcC)
   // Termos de tombamento (vazio = usa a pasta dos CRLVs)
-  PASTA_TOMBAMENTO: '10cmAYIa8qoHnPCSoQJtJa7rleynhk0Nw',   // pasta TOMBAMENTO (ao lado de CRLVs) — a mesma do leitor SIPAC
+  PASTA_TOMBAMENTO: '1ElisIJsPJF4QeNrpIpwHCFpbIpzNpjy6',   // Frota 16ª SPRF - Documentos/TOMBAMENTO (conta do painel; antiga: 10cmAYIa8qoHnPCSoQJtJa7rleynhk0Nw)
   // Registro das ações executadas pelo painel (aba criada automaticamente na planilha base)
   ABA_LOG: 'LogAcoes',
   // Fila de ações que dependem do DETRAN (executadas pelo trabalhador Python local)
