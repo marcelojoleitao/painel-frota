@@ -11747,6 +11747,7 @@ function migrarPastasDocumentos() {
   if (reg.getLastRow() > 1) reg.getRange(2, 1, reg.getLastRow() - 1, 4).getValues().forEach(l => { if (l[2] && l[3]) mapa[String(l[2])] = String(l[3]); });
   const linkDe = id => 'https://drive.google.com/file/d/' + id + '/view?usp=sharing';
   const copiar = (arq, tipo) => {
+    if (Object.keys(mapa).some(k => mapa[k] === arq.getId())) throw new Error('já é uma cópia nova');
     const nova = arq.makeCopy(arq.getName(), destinos[tipo]);
     try { nova.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) {}
     mapa[arq.getId()] = nova.getId();
@@ -11772,6 +11773,12 @@ function migrarPastasDocumentos() {
 
   // 4) Troca os links na ConsultaBD e na LeitorTombamento
   const idDoLink = v => (String(v || '').match(/\/d\/([a-zA-Z0-9_-]{20,})/) || String(v || '').match(/[?&]id=([a-zA-Z0-9_-]{20,})/) || [])[1];
+  // Arquivos que JÁ são cópias novas não podem ser copiados de novo. Uma versão
+  // anterior desta rotina fazia isso na 2ª passada (cópia da cópia): "duplas"
+  // guarda essas cópias-de-cópia → a cópia legítima, para desfazer.
+  const novos = new Set(Object.keys(mapa).map(k => mapa[k]));
+  const duplas = {};
+  Object.keys(mapa).forEach(k => { if (novos.has(k)) duplas[mapa[k]] = k; });
   const trocarColuna = (aba, col, tipo, rotulo) => {
     const n = aba.getLastRow(); if (n < 2) return 0;
     const faixa = aba.getRange(2, col, n - 1, 1);
@@ -11780,6 +11787,8 @@ function migrarPastasDocumentos() {
     for (let i = 0; i < vals.length; i++) {
       if (formulas[i][0]) continue;
       const id = idDoLink(vals[i][0]); if (!id) continue;
+      if (duplas[id]) { vals[i][0] = linkDe(duplas[id]); trocas++; continue; }   // volta para a 1ª cópia
+      if (novos.has(id)) continue;                                               // já migrado
       if (!mapa[id]) {
         // arquivo ligado mas fora das pastas antigas: copia também, se ainda houver tempo
         if (!tempoOk()) { pendentes = true; continue; }
@@ -11805,6 +11814,20 @@ function migrarPastasDocumentos() {
   if (leitor) trocarColuna(leitor, 6, 'TOMBAMENTO', 'LeitorTombamento / Link PDF');
   SpreadsheetApp.flush();
   try { limparCache(); } catch (e) {}
+
+  // Desfaz as cópias-de-cópia: lixeira + tira do registro (só depois que nenhum link aponta para elas)
+  const idsDuplas = Object.keys(duplas);
+  if (idsDuplas.length && !pendentes) {
+    let lixo = 0;
+    idsDuplas.forEach(id => { try { DriveApp.getFileById(id).setTrashed(true); lixo++; } catch (e) {} });
+    const n = reg.getLastRow();
+    if (n > 1) {
+      const linhas = reg.getRange(2, 1, n - 1, 6).getValues().filter(l => !duplas[String(l[3])]);
+      reg.getRange(2, 1, n - 1, 6).clearContent();
+      if (linhas.length) reg.getRange(2, 1, linhas.length, 6).setValues(linhas);
+    }
+    diga('Duplicatas removidas (lixeira do Drive): ' + lixo);
+  }
 
   if (pendentes) { diga('Tempo esgotado na troca de links — RODE DE NOVO.'); return log.join('\n'); }
   diga('MIGRAÇÃO CONCLUÍDA.');
