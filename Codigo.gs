@@ -2738,7 +2738,8 @@ function importarBase(token, tipo, arquivo) {
 /**
  * Abastecimento: cada coluna do arquivo vai para a coluna de MESMO NOME da AbastBD
  * (cabeçalho da própria aba). Antes era por posição — e quando a Ticket acrescentou
- * uma coluna no relatório (set/2026), tudo a partir da coluna U passou a ser gravado
+ * VALOR BRUTO (coluna T, antes de VALOR EMISSAO) e, no fim, TIPO ENTRADA HODOMETRO e
+ * STATUS DO DIRECIONAMENTO (set/2026), tudo a partir da coluna T passou a ser gravado
  * uma coluna à direita: CIDADE recebia o bairro, UF recebia a cidade, a lotação foi
  * para outra coluna e a glosa da ANP ficou sem estado para comparar.
  * Duplicada é a transação com o mesmo CÓDIGO (A) e o mesmo SERVIÇO (M): a Ticket
@@ -2789,11 +2790,13 @@ function _importarAbast_(destino, dados) {
 
 /**
  * CORREÇÃO (rodar no editor): desfaz o deslocamento das linhas da AbastBD gravadas
- * depois que a Ticket acrescentou uma coluna ao relatório (a partir de set/2026).
- * Linha deslocada = UF (AA) não é sigla de estado, INFORMACAO ADIDIONAL 1 (AB) é sigla
- * e a coluna U repete o VALOR EMISSAO (T). Nelas, U:AN volta uma coluna para a
- * esquerda (a cópia do valor sai); a última coluna (RESPONSAVEL) fica vazia, porque
- * esse dado não chegou a ser gravado. Só reescreve U:AN das linhas deslocadas.
+ * depois que a Ticket acrescentou VALOR BRUTO (coluna T do relatório, antes de VALOR
+ * EMISSAO) — a partir de set/2026. Nessas linhas a coluna T da AbastBD recebeu o VALOR
+ * BRUTO, a U o VALOR EMISSAO, e assim por diante. Linha deslocada = UF (AA) não é sigla
+ * de estado, INFORMACAO ADIDIONAL 1 (AB) é sigla e T e U são valores. Nelas, U:AN volta
+ * uma coluna para a esquerda, a partir de T (o VALOR BRUTO sai, VALOR EMISSAO fica em T);
+ * a última coluna (RESPONSAVEL) fica vazia, porque esse dado não chegou a ser gravado.
+ * Só reescreve T:AN das linhas deslocadas.
  *     corrigirDeslocamentoAbastBD()       → só conta e mostra exemplos (não altera nada)
  *     corrigirDeslocamentoAbastBD(true)   → corrige
  */
@@ -2815,7 +2818,7 @@ function corrigirDeslocamentoAbastBD(aplicar) {
     const l = valores[r];
     if (!_codigoTransacao_(l[0])) continue;
     const vT = _num_(l[19]), vU = _num_(l[20]);
-    if (!ehUf(l[26]) && ehUf(l[27]) && vT !== null && vU !== null && Math.abs(vT - vU) < 0.005) deslocadas.push(r);
+    if (!ehUf(l[26]) && ehUf(l[27]) && vT !== null && vU !== null) deslocadas.push(r);
   }
   Logger.log('Linhas deslocadas encontradas: ' + deslocadas.length);
   if (!deslocadas.length) return { deslocadas: 0, corrigidas: 0 };
@@ -2830,19 +2833,19 @@ function corrigirDeslocamentoAbastBD(aplicar) {
   const trava = LockService.getScriptLock();
   trava.waitLock(60000);
   try {
-    // grava em blocos de linhas contíguas, só U:AN (colunas 21 a 40)
+    // grava em blocos de linhas contíguas, só T:AN (colunas 20 a 40)
     let corrigidas = 0, k = 0;
     while (k < deslocadas.length) {
       let fim = k;
       while (fim + 1 < deslocadas.length && deslocadas[fim + 1] === deslocadas[fim] + 1) fim++;
       const bloco = [];
-      for (let j = k; j <= fim; j++) { const l = valores[deslocadas[j]]; bloco.push(l.slice(21, larg).concat([''])); }
-      aba.getRange(deslocadas[k] + 1, 21, bloco.length, larg - 20).setValues(bloco);
+      for (let j = k; j <= fim; j++) { const l = valores[deslocadas[j]]; bloco.push(l.slice(20, larg).concat([''])); }
+      aba.getRange(deslocadas[k] + 1, 20, bloco.length, larg - 19).setValues(bloco);
       corrigidas += bloco.length; k = fim + 1;
     }
     SpreadsheetApp.flush();
     try { limparCache(); } catch (e) {}
-    _logAcao_(ss, Session.getEffectiveUser().getEmail(), 'Correção AbastBD', '', corrigidas + ' linhas', 'colunas U:AN deslocadas desde set/2026 voltaram uma coluna — ' + JSON.stringify(meses));
+    _logAcao_(ss, Session.getEffectiveUser().getEmail(), 'Correção AbastBD', '', corrigidas + ' linhas', 'colunas T:AN deslocadas desde set/2026 (VALOR BRUTO da Ticket) voltaram uma coluna — ' + JSON.stringify(meses));
     Logger.log('Corrigidas: ' + corrigidas);
     return { deslocadas: deslocadas.length, corrigidas: corrigidas, meses: meses };
   } finally { trava.releaseLock(); }
