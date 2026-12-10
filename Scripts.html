@@ -74,7 +74,7 @@ function val(id) { const e = el(id); return e ? e.value : ''; }
 function ouvir(id, ev, fn) { const e = el(id); if (e) e.addEventListener(ev, fn); }
 
 /* ---------- Estado ---------- */
-const VERSAO_PAINEL = '2.98.0';
+const VERSAO_PAINEL = '2.99.0';
 const CHAVE_FILTROS_OCULTOS = 'painelFrotaFiltrosOcultos';
 const CHAVE_TOKEN = 'painel_frota_token';
 const ESTADO = {
@@ -2458,6 +2458,56 @@ function renderDados() {
   renderImportar(c);
 }
 
+/**
+ * Acrescenta "ou cole o link do Google Drive" a campos de arquivo. O servidor baixa o
+ * arquivo (ou a pasta) e ele é entregue ao PRÓPRIO campo, disparando o mesmo "change"
+ * de quando se escolhe no computador — a importação segue o caminho de sempre.
+ * Assim a extensão do Chrome consegue importar (ela não opera a janela de arquivos).
+ */
+function ligarCamposLink(raiz, seletor) {
+  (raiz || document).querySelectorAll(seletor).forEach(inp => {
+    if (inp.dataset.comLink) return;
+    inp.dataset.comLink = '1';
+    const ancora = inp.closest('label') || inp;
+    const caixa = document.createElement('div');
+    caixa.className = 'campo-link-drive';
+    caixa.style.cssText = 'display:flex; gap:6px; margin-top:6px; max-width:520px';
+    caixa.innerHTML = `<input type="url" placeholder="ou cole o link do ${inp.multiple ? 'arquivo ou da pasta' : 'arquivo'} no Google Drive"
+        style="flex:1; min-width:0; padding:6px 8px; border:1px solid var(--borda); border-radius:6px; font:inherit; font-size:12px">
+      <button type="button" class="btn claro">Usar link</button>`;
+    ancora.insertAdjacentElement('afterend', caixa);
+    const campo = caixa.querySelector('input'), botao = caixa.querySelector('button');
+    const usar = () => {
+      const link = campo.value.trim();
+      if (!/drive\.google\.com|docs\.google\.com|^[\w-]{20,}$/.test(link)) { toast('Cole um link do Google Drive.'); return; }
+      botao.disabled = true; botao.textContent = 'Baixando…';
+      const fim = () => { botao.disabled = false; botao.textContent = 'Usar link'; };
+      const run = servidor('baixarArquivoDoDrive', r => {
+        fim();
+        if (!r || !r.ok) { toast((r && r.erro) || 'Não consegui baixar o arquivo do link.', true); return; }
+        const aceitos = String(inp.accept || '').toLowerCase().split(',').map(x => x.trim()).filter(Boolean);
+        const serve = a => !aceitos.length || aceitos.some(x => x.startsWith('.') ? a.nome.toLowerCase().endsWith(x) : (x.endsWith('/*') ? a.mime.startsWith(x.slice(0, -1)) : a.mime === x));
+        let lista = r.arquivos.filter(serve);
+        if (!lista.length) { toast('O link não tem arquivo do tipo aceito aqui (' + (inp.accept || 'qualquer') + '). Recebido: ' + r.arquivos.map(a => a.nome).join(', '), true); return; }
+        if (!inp.multiple) lista = lista.slice(0, 1);
+        const dt = new DataTransfer();
+        lista.forEach(a => {
+          const bin = atob(a.base64), bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          dt.items.add(new File([bytes], a.nome, { type: a.mime }));
+        });
+        inp.files = dt.files;
+        inp.dispatchEvent(new Event('change', { bubbles: true }));
+        campo.value = '';
+        toast(lista.length === 1 ? 'Arquivo do Drive: ' + lista[0].nome : lista.length + ' arquivo(s) da pasta "' + r.pasta + '"');
+      }, e => { fim(); toast('Erro: ' + (e && e.message ? e.message : e), true); });
+      if (run) run.baixarArquivoDoDrive(ESTADO.token, link);
+    };
+    botao.addEventListener('click', usar);
+    campo.addEventListener('keydown', e => { if (e.key === 'Enter') usar(); });
+  });
+}
+
 function renderImportar(c) {
   const u = ESTADO.uso && ESTADO.uso.meta;
   const hoje = new Date();
@@ -2552,6 +2602,7 @@ function renderImportar(c) {
     if (inp.files && inp.files[0]) enviarImportacao(inp.dataset.imp, inp.files[0]);
     inp.value = '';
   }));
+  ligarCamposLink(c, 'input[data-imp]');
   ouvir('btn-imp-pgf', 'click', () => {
     const link = val('pgf-link');
     if (!link) { toast('Cole o link da planilha do PGF.'); return; }
@@ -3701,6 +3752,7 @@ function desenharProcesso(c, r) {
     ouvir('btn-proc-aceites', 'click', () => gerarAceites(r.competencia, { btn: 'btn-proc-aceites', status: 'proc-aceites-status', result: 'proc-aceites-result' }));
     ouvir('btn-proc-pecas', 'click', () => gerarPecas(r.competencia, { btn: 'btn-proc-pecas', status: 'proc-pecas-status', result: 'proc-pecas-result' }));
     ligarArquivosProcesso(r.competencia);
+    ligarCamposLink(document, '#arq-notas, #arq-neg');
   }
   {
     const tipoT = r.tipo === 'Abastecimento' ? 'abast' : 'manut';
@@ -7553,6 +7605,7 @@ function formDocArq(base, modo) {
     if (a.size > (dados.tamanhoMaximoMB || 10) * 1024 * 1024) { toast('Arquivo acima de ' + (dados.tamanhoMaximoMB || 10) + ' MB.', true); ev.target.value = ''; return; }
     escolhido = a; txt('arqf-nome', a.name + ' • ' + (a.size / 1024 / 1024).toFixed(1).replace('.', ',') + ' MB');
   });
+  ligarCamposLink(document, '#arqf-arquivo');
 
   ouvir('arqf-salvar', 'click', () => {
     const campos = { categoria: val('arqf-cat'), titulo: val('arqf-tit').trim(), numero: val('arqf-num').trim(),

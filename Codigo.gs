@@ -16,7 +16,7 @@
  */
 
 /** Versão deste arquivo — o painel compara com a versão da interface. */
-const CODIGO_VERSAO = '2.98.0';
+const CODIGO_VERSAO = '2.99.0';
 
 const CONFIG = {
   ID_BASE:        '1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8',
@@ -1193,6 +1193,68 @@ function anexarDocumento(token, placa, tipo, base64, nomeArquivo) {
  * e segue exatamente o caminho do upload (conferência, leitura e gravações).
  * O arquivo original fica onde está; a pasta do documento recebe uma cópia.
  */
+/**
+ * Baixa do Google Drive o arquivo (ou os arquivos de uma pasta) de um link, para o
+ * navegador entregar ao MESMO campo de upload — cada importação segue o caminho de
+ * sempre (lido como se tivesse sido escolhido no computador). Permite que a extensão
+ * do Chrome, que não opera a janela de escolher arquivo, faça as importações.
+ * Planilha/Doc do Google é exportada (xlsx / pdf). Só administrador.
+ */
+function baixarArquivoDoDrive(token, link) {
+  const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
+  const LIMITE = 45 * 1024 * 1024, MAX_ARQ = 40;
+  try {
+    const t = String(link || '').trim();
+    const id = (t.match(/\/(?:d|folders)\/([a-zA-Z0-9_-]{20,})/) || t.match(/[?&]id=([a-zA-Z0-9_-]{20,})/) || t.match(/^([a-zA-Z0-9_-]{20,})$/) || [])[1];
+    if (!id) return { ok: false, erro: 'Não reconheci o link. Use o link de compartilhamento do arquivo ou da pasta no Google Drive.' };
+    const conta = (() => { try { return Session.getEffectiveUser().getEmail(); } catch (e) { return 'a conta do painel'; } })();
+    const semAcesso = e => ({ ok: false, erro: 'A conta do painel (' + conta + ') não consegue abrir esse item do Drive. Compartilhe com ela ou deixe "qualquer pessoa com o link". [' + (e.message || e) + ']' });
+
+    const exportar = (arq) => {
+      const mime = String(arq.getMimeType() || '');
+      const alvo = mime === MimeType.GOOGLE_SHEETS ? ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.xlsx']
+        : mime === MimeType.GOOGLE_DOCS ? ['application/pdf', '.pdf'] : null;
+      if (!alvo) {
+        if (/^application\/vnd\.google-apps\./.test(mime)) throw new Error(arq.getName() + ': tipo do Google não suportado (' + mime + ').');
+        if (arq.getSize() > LIMITE) throw new Error(arq.getName() + ' tem mais de 45 MB.');
+        return { nome: arq.getName(), mime: mime || 'application/octet-stream', base64: Utilities.base64Encode(arq.getBlob().getBytes()) };
+      }
+      const url = 'https://www.googleapis.com/drive/v3/files/' + arq.getId() + '/export?mimeType=' + encodeURIComponent(alvo[0]);
+      let r = null;
+      for (let i = 0; i < 4; i++) {
+        r = UrlFetchApp.fetch(url, { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+        const c = r.getResponseCode();
+        if (c === 200) break;
+        if ((c === 429 || c >= 500) && i < 3) { Utilities.sleep(1500 * (i + 1)); continue; }
+        throw new Error('exportação do Google falhou (HTTP ' + c + ')');
+      }
+      const nome = arq.getName().replace(/\.(xlsx|pdf)$/i, '') + alvo[1];
+      return { nome: nome, mime: alvo[0], base64: Utilities.base64Encode(r.getBlob().getBytes()) };
+    };
+
+    let arquivo = null, pasta = null;
+    try { arquivo = DriveApp.getFileById(id); } catch (e) { arquivo = null; }
+    if (!arquivo) { try { pasta = DriveApp.getFolderById(id); } catch (e) { return semAcesso(e); } }
+
+    const saida = [];
+    if (arquivo) saida.push(exportar(arquivo));
+    else {
+      const lista = [];
+      const it = pasta.getFiles();
+      while (it.hasNext()) { const f = it.next(); try { if (!f.isTrashed()) lista.push(f); } catch (e) { lista.push(f); } }
+      if (!lista.length) return { ok: false, erro: 'A pasta "' + pasta.getName() + '" está vazia.' };
+      if (lista.length > MAX_ARQ) return { ok: false, erro: 'A pasta tem ' + lista.length + ' arquivos (máximo ' + MAX_ARQ + ' por vez).' };
+      lista.sort((a, b) => a.getName().localeCompare(b.getName(), 'pt-BR', { numeric: true }));
+      let total = 0;
+      lista.forEach(f => { total += f.getSize(); });
+      if (total > LIMITE) return { ok: false, erro: 'Os arquivos da pasta somam mais de 45 MB.' };
+      lista.forEach(f => saida.push(exportar(f)));
+    }
+    _logAcao_(p.ss, p.sessao.email, 'Arquivo por link do Drive', '', 'OK', saida.map(a => a.nome).join(', ').substring(0, 400));
+    return { ok: true, arquivos: saida, pasta: pasta ? pasta.getName() : '' };
+  } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+}
+
 function anexarDocumentoPorLink(token, placa, tipo, link) {
   const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
   const t = String(link || '').trim();
