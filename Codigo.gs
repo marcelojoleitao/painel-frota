@@ -2793,13 +2793,14 @@ function _importarAbast_(destino, dados) {
  * depois que a Ticket acrescentou VALOR BRUTO (coluna T do relatório, antes de VALOR
  * EMISSAO) — a partir de set/2026. Nessas linhas a coluna T da AbastBD recebeu o VALOR
  * BRUTO, a U o VALOR EMISSAO, e assim por diante. Linha deslocada = UF (AA) não é sigla
- * de estado, INFORMACAO ADIDIONAL 1 (AB) é sigla e T e U são valores. Nelas, U:AN volta
- * uma coluna para a esquerda, a partir de T (o VALOR BRUTO sai, VALOR EMISSAO fica em T);
- * a última coluna (RESPONSAVEL) fica vazia, porque esse dado não chegou a ser gravado.
- * Só reescreve T:AN das linhas deslocadas.
+ * de estado, INFORMACAO ADIDIONAL 1 (AB) é sigla e T = U (bruto igual à emissão). Nelas,
+ * V:AN volta uma coluna para a esquerda (para U:AM) e AN fica vazia (RESPONSAVEL não
+ * chegou a ser gravado). A coluna T fica como está (o valor é o mesmo da emissão) e
+ * de AO em diante NADA é tocado (fórmulas). Linha deslocada com T ≠ U é só listada.
  *     corrigirDeslocamentoAbastBD()       → só conta e mostra exemplos (não altera nada)
  *     corrigirDeslocamentoAbastBD(true)   → corrige
  */
+function aplicarCorrecaoDeslocamentoAbastBD() { return corrigirDeslocamentoAbastBD(true); }
 function corrigirDeslocamentoAbastBD(aplicar) {
   const ss = SpreadsheetApp.openById(CONFIG.ID_BASE);
   const aba = ss.getSheetByName(CONFIG.ABA_ABAST);
@@ -2818,7 +2819,10 @@ function corrigirDeslocamentoAbastBD(aplicar) {
     const l = valores[r];
     if (!_codigoTransacao_(l[0])) continue;
     const vT = _num_(l[19]), vU = _num_(l[20]);
-    if (!ehUf(l[26]) && ehUf(l[27]) && vT !== null && vU !== null) deslocadas.push(r);
+    if (!ehUf(l[26]) && ehUf(l[27]) && vT !== null && vU !== null) {
+      if (Math.abs(vT - vU) < 0.005) deslocadas.push(r);
+      else Logger.log('PULADA (T ≠ U, corrigir à mão): linha ' + (r + 1) + ' — T=' + l[19] + ' U=' + l[20]);
+    }
   }
   Logger.log('Linhas deslocadas encontradas: ' + deslocadas.length);
   if (!deslocadas.length) return { deslocadas: 0, corrigidas: 0 };
@@ -2833,19 +2837,19 @@ function corrigirDeslocamentoAbastBD(aplicar) {
   const trava = LockService.getScriptLock();
   trava.waitLock(60000);
   try {
-    // grava em blocos de linhas contíguas, só T:AN (colunas 20 a 40)
+    // grava em blocos de linhas contíguas, só U:AN (colunas 21 a 40) — AO em diante não é tocado
     let corrigidas = 0, k = 0;
     while (k < deslocadas.length) {
       let fim = k;
       while (fim + 1 < deslocadas.length && deslocadas[fim + 1] === deslocadas[fim] + 1) fim++;
       const bloco = [];
-      for (let j = k; j <= fim; j++) { const l = valores[deslocadas[j]]; bloco.push(l.slice(20, larg).concat([''])); }
-      aba.getRange(deslocadas[k] + 1, 20, bloco.length, larg - 19).setValues(bloco);
+      for (let j = k; j <= fim; j++) { const l = valores[deslocadas[j]]; bloco.push(l.slice(21, larg).concat([''])); }
+      aba.getRange(deslocadas[k] + 1, 21, bloco.length, larg - 20).setValues(bloco);
       corrigidas += bloco.length; k = fim + 1;
     }
     SpreadsheetApp.flush();
     try { limparCache(); } catch (e) {}
-    _logAcao_(ss, Session.getEffectiveUser().getEmail(), 'Correção AbastBD', '', corrigidas + ' linhas', 'colunas T:AN deslocadas desde set/2026 (VALOR BRUTO da Ticket) voltaram uma coluna — ' + JSON.stringify(meses));
+    _logAcao_(ss, Session.getEffectiveUser().getEmail(), 'Correção AbastBD', '', corrigidas + ' linhas', 'colunas U:AN deslocadas desde set/2026 (VALOR BRUTO da Ticket) voltaram uma coluna — ' + JSON.stringify(meses));
     Logger.log('Corrigidas: ' + corrigidas);
     return { deslocadas: deslocadas.length, corrigidas: corrigidas, meses: meses };
   } finally { trava.releaseLock(); }
