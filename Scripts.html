@@ -74,7 +74,7 @@ function val(id) { const e = el(id); return e ? e.value : ''; }
 function ouvir(id, ev, fn) { const e = el(id); if (e) e.addEventListener(ev, fn); }
 
 /* ---------- Estado ---------- */
-const VERSAO_PAINEL = '2.99.0';
+const VERSAO_PAINEL = '2.99.1';
 const CHAVE_FILTROS_OCULTOS = 'painelFrotaFiltrosOcultos';
 const CHAVE_TOKEN = 'painel_frota_token';
 const ESTADO = {
@@ -1940,7 +1940,11 @@ function abrirFormViatura(placa) {
     const tipo = b.dataset.docLinkBtn;
     const campo = document.querySelector('#gaveta-corpo [data-doc-link="' + tipo + '"]');
     const link = campo ? campo.value.trim() : '';
-    if (!/drive\.google\.com|docs\.google\.com|^[\w-]{20,}$/.test(link)) { toast('Cole um link do Google Drive.'); return; }
+    if (!linkArquivoValido(link)) {
+      const st = el('doc-status-' + tipo);
+      if (st) { st.textContent = 'Link inválido: cole um link do Google Drive ou um link direto https (ex.: Dropbox).'; st.style.color = 'var(--vermelho, #B23A2E)'; }
+      toast('Link inválido: use Google Drive ou um link direto https.', true); return;
+    }
     enviarDocumentoPorLink(placa, tipo, link, b, campo);
   }));
   document.querySelectorAll('#gaveta-corpo [data-e]').forEach(i => i.addEventListener('input', () => {
@@ -2458,8 +2462,13 @@ function renderDados() {
   renderImportar(c);
 }
 
+/** Link aceito: Google Drive (ou só o ID) ou qualquer link https direto (ex.: Dropbox). */
+function linkArquivoValido(link) {
+  return /drive\.google\.com|docs\.google\.com|^[\w-]{20,}$/.test(link) || /^https:\/\/\S+$/i.test(link);
+}
+
 /**
- * Acrescenta "ou cole o link do Google Drive" a campos de arquivo. O servidor baixa o
+ * Acrescenta "ou cole o link do arquivo (Drive, Dropbox…)" a campos de arquivo. O servidor baixa o
  * arquivo (ou a pasta) e ele é entregue ao PRÓPRIO campo, disparando o mesmo "change"
  * de quando se escolhe no computador — a importação segue o caminho de sempre.
  * Assim a extensão do Chrome consegue importar (ela não opera a janela de arquivos).
@@ -2472,23 +2481,35 @@ function ligarCamposLink(raiz, seletor) {
     const caixa = document.createElement('div');
     caixa.className = 'campo-link-drive';
     caixa.style.cssText = 'display:flex; gap:6px; margin-top:6px; max-width:520px';
-    caixa.innerHTML = `<input type="url" placeholder="ou cole o link do ${inp.multiple ? 'arquivo ou da pasta' : 'arquivo'} no Google Drive"
+    caixa.innerHTML = `<input type="url" placeholder="ou cole o link do ${inp.multiple ? 'arquivo ou da pasta' : 'arquivo'} (Google Drive ou link direto, ex.: Dropbox)"
         style="flex:1; min-width:0; padding:6px 8px; border:1px solid var(--borda); border-radius:6px; font:inherit; font-size:12px">
       <button type="button" class="btn claro">Usar link</button>`;
     ancora.insertAdjacentElement('afterend', caixa);
+    // linha de situação fixa (não some como o aviso flutuante) — a extensão do Chrome lê daqui
+    const situacao = document.createElement('div');
+    situacao.className = 'campo-link-situacao';
+    situacao.setAttribute('role', 'status');
+    situacao.style.cssText = 'font-size:12px; margin-top:4px; max-width:520px; word-break:break-word';
+    caixa.insertAdjacentElement('afterend', situacao);
+    const diga = (t, tipo) => {
+      situacao.textContent = t || '';
+      situacao.style.color = tipo === 'erro' ? 'var(--vermelho, #B23A2E)' : tipo === 'ok' ? 'var(--verde, #2E7D32)' : 'var(--texto-sec, #666)';
+    };
     const campo = caixa.querySelector('input'), botao = caixa.querySelector('button');
     const usar = () => {
       const link = campo.value.trim();
-      if (!/drive\.google\.com|docs\.google\.com|^[\w-]{20,}$/.test(link)) { toast('Cole um link do Google Drive.'); return; }
+      if (!link) { diga('Cole o link antes de clicar em "Usar link".', 'erro'); return; }
+      if (!linkArquivoValido(link)) { const m = 'Link inválido: cole um link do Google Drive ou um link direto https (ex.: Dropbox).'; diga(m, 'erro'); toast(m, true); return; }
       botao.disabled = true; botao.textContent = 'Baixando…';
+      diga('Baixando o arquivo do link…');
       const fim = () => { botao.disabled = false; botao.textContent = 'Usar link'; };
-      const run = servidor('baixarArquivoDoDrive', r => {
+      const run = servidor('baixarArquivoDoLink', r => {
         fim();
-        if (!r || !r.ok) { toast((r && r.erro) || 'Não consegui baixar o arquivo do link.', true); return; }
+        if (!r || !r.ok) { const m = (r && r.erro) || 'Não consegui baixar o arquivo do link.'; diga('✗ ' + m, 'erro'); toast(m, true); return; }
         const aceitos = String(inp.accept || '').toLowerCase().split(',').map(x => x.trim()).filter(Boolean);
         const serve = a => !aceitos.length || aceitos.some(x => x.startsWith('.') ? a.nome.toLowerCase().endsWith(x) : (x.endsWith('/*') ? a.mime.startsWith(x.slice(0, -1)) : a.mime === x));
         let lista = r.arquivos.filter(serve);
-        if (!lista.length) { toast('O link não tem arquivo do tipo aceito aqui (' + (inp.accept || 'qualquer') + '). Recebido: ' + r.arquivos.map(a => a.nome).join(', '), true); return; }
+        if (!lista.length) { const m = 'O link não tem arquivo do tipo aceito aqui (' + (inp.accept || 'qualquer') + '). Recebido: ' + r.arquivos.map(a => a.nome).join(', '); diga('✗ ' + m, 'erro'); toast(m, true); return; }
         if (!inp.multiple) lista = lista.slice(0, 1);
         const dt = new DataTransfer();
         lista.forEach(a => {
@@ -2499,9 +2520,12 @@ function ligarCamposLink(raiz, seletor) {
         inp.files = dt.files;
         inp.dispatchEvent(new Event('change', { bubbles: true }));
         campo.value = '';
-        toast(lista.length === 1 ? 'Arquivo do Drive: ' + lista[0].nome : lista.length + ' arquivo(s) da pasta "' + r.pasta + '"');
-      }, e => { fim(); toast('Erro: ' + (e && e.message ? e.message : e), true); });
-      if (run) run.baixarArquivoDoDrive(ESTADO.token, link);
+        const m = lista.length === 1 ? 'Arquivo recebido do link: ' + lista[0].nome : lista.length + ' arquivo(s) da pasta "' + r.pasta + '"';
+        diga('✓ ' + m + ' — enviado para a importação (acompanhe o resultado acima).', 'ok');
+        toast(m);
+      }, e => { fim(); const m = 'Erro: ' + (e && e.message ? e.message : e); diga('✗ ' + m, 'erro'); toast(m, true); });
+      if (run) run.baixarArquivoDoLink(ESTADO.token, link);
+      else { fim(); diga('✗ O servidor ainda não tem a função de link — publique a versão nova do Codigo.gs.', 'erro'); }
     };
     botao.addEventListener('click', usar);
     campo.addEventListener('keydown', e => { if (e.key === 'Enter') usar(); });
@@ -3323,7 +3347,7 @@ function secaoDocumentosEdicao(v, porCampo) {
            ${d.tipo === 'crlv' && atual ? `<button class="btn claro" id="btn-ler-crlv">Ler e preencher</button>` : ''}
          </div>
          <div style="display:flex; gap:6px; margin-top:6px">
-           <input type="url" class="doc-link" data-doc-link="${d.tipo}" placeholder="ou cole o link do PDF no Google Drive" style="flex:1; min-width:0; padding:6px 8px; border:1px solid var(--borda); border-radius:6px; font:inherit; font-size:12px">
+           <input type="url" class="doc-link" data-doc-link="${d.tipo}" placeholder="ou cole o link do PDF (Google Drive ou link direto, ex.: Dropbox)" style="flex:1; min-width:0; padding:6px 8px; border:1px solid var(--borda); border-radius:6px; font:inherit; font-size:12px">
            <button class="btn claro" data-doc-link-btn="${d.tipo}">Usar link</button></div>
          <div class="foto-data doc-status" id="doc-status-${d.tipo}"></div>
          ${d.tipo === 'crlv' ? '<div id="crlv-resultado"></div>' : ''}`}
@@ -3333,21 +3357,21 @@ function secaoDocumentosEdicao(v, porCampo) {
     <div class="cartao-dica">O arquivo vai para a pasta do Drive e o link entra na ConsultaBD. A versão anterior vai para a lixeira do Drive, de onde pode ser recuperada.</div>`);
 }
 
-/** Mesmo processamento do upload, com o PDF vindo de um link do Google Drive. */
+/** Mesmo processamento do upload, com o PDF vindo de um link (Google Drive ou link direto). */
 function enviarDocumentoPorLink(placa, tipo, link, botao, campo) {
   const status = el('doc-status-' + tipo);
-  const diga = t => { if (status) status.textContent = t; };
-  diga('Lendo o arquivo do Drive…');
+  const diga = (t, erro) => { if (status) { status.textContent = t; status.style.color = erro ? 'var(--vermelho, #B23A2E)' : ''; } };
+  diga('Baixando o arquivo do link…');
   if (botao) botao.disabled = true;
   const run = servidor('anexarDocumentoPorLink',
     r => {
       if (botao) botao.disabled = false;
-      if (!r || !r.ok) { diga(''); toast((r && r.erro) || 'Falha ao usar o link.', true); return; }
+      if (!r || !r.ok) { const m = (r && r.erro) || 'Falha ao usar o link.'; diga(m, true); toast(m, true); return; }
       diga('Anexado ✓'); if (campo) campo.value = '';
       toast(placa + ': ' + r.detalhe);
       recarregarAposEdicao(placa);
     },
-    e => { if (botao) botao.disabled = false; diga(''); toast('Erro: ' + (e && e.message ? e.message : e), true); });
+    e => { if (botao) botao.disabled = false; const m = 'Erro: ' + (e && e.message ? e.message : e); diga(m, true); toast(m, true); });
   if (run) run.anexarDocumentoPorLink(ESTADO.token, placa, tipo, link);
 }
 

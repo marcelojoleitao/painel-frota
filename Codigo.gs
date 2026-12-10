@@ -16,7 +16,7 @@
  */
 
 /** Versão deste arquivo — o painel compara com a versão da interface. */
-const CODIGO_VERSAO = '2.99.0';
+const CODIGO_VERSAO = '2.99.1';
 
 const CONFIG = {
   ID_BASE:        '1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8',
@@ -1194,14 +1194,96 @@ function anexarDocumento(token, placa, tipo, base64, nomeArquivo) {
  * O arquivo original fica onde está; a pasta do documento recebe uma cópia.
  */
 /**
- * Baixa do Google Drive o arquivo (ou os arquivos de uma pasta) de um link, para o
- * navegador entregar ao MESMO campo de upload — cada importação segue o caminho de
- * sempre (lido como se tivesse sido escolhido no computador). Permite que a extensão
- * do Chrome, que não opera a janela de escolher arquivo, faça as importações.
- * Planilha/Doc do Google é exportada (xlsx / pdf). Só administrador.
+ * Baixa um arquivo de um link DIRETO (https) fora do Google Drive — ex.: link temporário
+ * do Dropbox (dl.dropboxusercontent.com) ou link de compartilhamento do Dropbox (vira
+ * dl=1). Confere HTTP 200 (com até 3 tentativas em 429/5xx), recusa página HTML (link
+ * que abre uma tela em vez do arquivo) e arquivos acima do limite.
+ * Retorna { nome, mime, bytes }.
  */
-function baixarArquivoDoDrive(token, link) {
+function _baixarLinkDireto_(link, limite) {
+  let url = String(link || '').trim();
+  if (!/^https:\/\//i.test(url)) throw new Error('Use um link que comece com https://');
+  // Dropbox: link de compartilhamento abre uma página; dl=1 entrega o arquivo
+  if (/^https:\/\/(www\.)?dropbox\.com\//i.test(url)) {
+    url = /[?&]dl=\d/.test(url) ? url.replace(/([?&])dl=\d/, '$1dl=1') : url + (url.indexOf('?') >= 0 ? '&' : '?') + 'dl=1';
+  }
+  let r = null, c = 0;
+  for (let i = 0; i < 3; i++) {
+    try {
+      r = UrlFetchApp.fetch(url, { muteHttpExceptions: true, followRedirects: true });
+      c = r.getResponseCode();
+    } catch (e) {
+      if (i < 2) { Utilities.sleep(1500 * (i + 1)); continue; }
+      throw new Error('não consegui acessar o link (' + (e.message || e) + ')');
+    }
+    if (c === 200) break;
+    if ((c === 429 || c >= 500) && i < 2) { Utilities.sleep(1500 * (i + 1)); continue; }
+    break;
+  }
+  if (c !== 200) {
+    const dica = (c === 404 || c === 410) ? ' O link pode ter expirado (o link temporário do Dropbox vale 4 horas) — gere outro.' : (c === 401 || c === 403) ? ' O link exige login ou não é público.' : '';
+    throw new Error('o link respondeu HTTP ' + c + '.' + dica);
+  }
+  const h = r.getAllHeaders() || {};
+  const cab = k => { const kk = Object.keys(h).find(x => x.toLowerCase() === k); return kk ? String(h[kk]) : ''; };
+  const blob = r.getBlob();
+  const bytes = blob.getBytes();
+  if (!bytes.length) throw new Error('o link devolveu um arquivo vazio.');
+  if (bytes.length > limite) throw new Error('o arquivo do link tem mais de ' + Math.round(limite / 1048576) + ' MB.');
+  let mime = (cab('content-type').split(';')[0] || '').trim().toLowerCase();
+  if (mime === 'text/html') throw new Error('o link abriu uma página da web, não o arquivo. Use o link de download direto (no Dropbox: link temporário, ou link de compartilhamento com dl=1).');
+  // nome: Content-Disposition (filename* UTF-8 tem prioridade) → final do caminho da URL
+  const cd = cab('content-disposition');
+  let nome = '';
+  const m1 = cd.match(/filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/);
+  const m2 = cd.match(/filename\s*=\s*"([^"]+)"/) || cd.match(/filename\s*=\s*([^;]+)/);
+  try { if (m1) nome = decodeURIComponent(m1[1].trim()); } catch (e) { nome = ''; }
+  if (!nome && m2) nome = m2[1].trim();
+  if (!nome) { try { nome = decodeURIComponent(url.split('?')[0].split('/').pop() || ''); } catch (e) { nome = ''; } }
+  nome = (nome || 'arquivo').replace(/[\\\/:*?"<>|]/g, '_');
+  const porExt = { pdf: 'application/pdf', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', xls: 'application/vnd.ms-excel', csv: 'text/csv', txt: 'text/plain', zip: 'application/zip', json: 'application/json' };
+  const ext = (nome.match(/\.([a-z0-9]+)$/i) || [])[1];
+  if (ext && porExt[ext.toLowerCase()] && (!mime || mime === 'application/octet-stream' || mime === 'binary/octet-stream')) mime = porExt[ext.toLowerCase()];
+  // sem extensão: deduz pelo conteúdo
+  if (!ext) {
+    if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) { nome += '.pdf'; mime = 'application/pdf'; }
+    else if (bytes[0] === 0x50 && bytes[1] === 0x4B && /sheet|excel/.test(mime)) { nome += '.xlsx'; }
+  }
+  return { nome: nome, mime: mime || 'application/octet-stream', bytes: bytes };
+}
+
+function _ehLinkDrive_(link) {
+  const t = String(link || '').trim();
+  return /(drive|docs)\.google\.com/i.test(t) || /^[a-zA-Z0-9_-]{20,}$/.test(t);
+}
+
+/**
+ * Baixa o arquivo de um link para o navegador entregar ao MESMO campo de upload — cada
+ * importação segue o caminho de sempre (lido como se tivesse sido escolhido no
+ * computador). Aceita Google Drive (arquivo ou pasta; Planilha/Doc do Google são
+ * exportados como xlsx / pdf) e qualquer link direto https (ex.: Dropbox).
+ * Permite que a extensão do Chrome, que não opera a janela de escolher arquivo, faça
+ * as importações. Só administrador.
+ */
+function baixarArquivoDoLink(token, link) {
   const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
+  if (_ehLinkDrive_(link)) return _baixarArquivosDrive_(p, link);
+  try {
+    const a = _baixarLinkDireto_(link, 45 * 1024 * 1024);
+    _logAcao_(p.ss, p.sessao.email, 'Arquivo por link', '', 'OK', (a.nome + ' — ' + String(link).split('?')[0]).substring(0, 400));
+    return { ok: true, arquivos: [{ nome: a.nome, mime: a.mime, base64: Utilities.base64Encode(a.bytes) }], pasta: '' };
+  } catch (e) {
+    const msg = 'Não consegui baixar o link: ' + String(e.message || e);
+    _logAcao_(p.ss, p.sessao.email, 'Arquivo por link', '', 'ERRO', msg.substring(0, 400));
+    return { ok: false, erro: msg };
+  }
+}
+
+/** Nome antigo (v2.99.0) — mantido para a tela ainda aberta em algum navegador. */
+function baixarArquivoDoDrive(token, link) { return baixarArquivoDoLink(token, link); }
+
+/** Parte do Google Drive (arquivo ou pasta). */
+function _baixarArquivosDrive_(p, link) {
   const LIMITE = 45 * 1024 * 1024, MAX_ARQ = 40;
   try {
     const t = String(link || '').trim();
@@ -1258,8 +1340,17 @@ function baixarArquivoDoDrive(token, link) {
 function anexarDocumentoPorLink(token, placa, tipo, link) {
   const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
   const t = String(link || '').trim();
+  // link direto (ex.: Dropbox): baixa e segue o mesmo caminho do upload
+  if (!_ehLinkDrive_(t)) {
+    let a;
+    try { a = _baixarLinkDireto_(t, 9 * 1024 * 1024); }
+    catch (e) { return { ok: false, erro: 'Não consegui baixar o link: ' + String(e.message || e) }; }
+    const ehPdf = a.bytes.length > 4 && a.bytes[0] === 0x25 && a.bytes[1] === 0x50 && a.bytes[2] === 0x44 && a.bytes[3] === 0x46;
+    if (!ehPdf) return { ok: false, erro: 'O arquivo do link não é PDF (' + a.nome + ', ' + a.mime + ').' };
+    return anexarDocumento(token, placa, tipo, Utilities.base64Encode(a.bytes), a.nome + ' (link)');
+  }
   const id = (t.match(/\/d\/([a-zA-Z0-9_-]{20,})/) || t.match(/[?&]id=([a-zA-Z0-9_-]{20,})/) || t.match(/^([a-zA-Z0-9_-]{20,})$/) || [])[1];
-  if (!id) return { ok: false, erro: 'Não reconheci o link. Use o link de compartilhamento do arquivo no Google Drive.' };
+  if (!id) return { ok: false, erro: 'Não reconheci o link. Use o link de compartilhamento do arquivo no Google Drive, ou um link direto do PDF (https).' };
   let arquivo;
   try { arquivo = DriveApp.getFileById(id); }
   catch (e) { return { ok: false, erro: 'A conta do painel não consegue abrir esse arquivo do Drive. Compartilhe o arquivo (ou a pasta) com ela, ou deixe "qualquer pessoa com o link". [' + (e.message || e) + ']' }; }
