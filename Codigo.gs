@@ -16,7 +16,7 @@
  */
 
 /** Versão deste arquivo — o painel compara com a versão da interface. */
-const CODIGO_VERSAO = '2.99.2';
+const CODIGO_VERSAO = '2.99.3';
 
 const CONFIG = {
   ID_BASE:        '1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8',
@@ -5537,10 +5537,12 @@ function _htmlRelatorioGlosa_(d, sessao) {
     return '<table><thead><tr>' +
       '<th>Combustível</th><th class="c">UF</th><th class="c">Placa</th><th class="c">Transação</th><th class="c">Data</th>' +
       '<th class="num">Preço Pago<br>por Litro (A)</th><th class="num">Preço Máximo<br>por Litro ANP (B)</th>' +
-      '<th class="num">Quantidade<br>em Litros (L)</th><th class="num">Glosa<br>(A×L) − (B×L)</th></tr></thead>' +
-      '<tbody>' + linhas + '</tbody>' +
-      '<tfoot><tr><td colspan="8">Subtotal Glosa ' + _esc_(_tituloCombustivel_(g.combustivel)) + '</td>' +
-      '<td class="num forte">' + _decBR_(g.subtotal) + '</td></tr></tfoot></table>';
+      '<th class="num">Quantidade<br>em Litros (L)</th><th class="num">Glosa<br>(A − B) × L</th></tr></thead>' +
+      // subtotal como linha comum, no fim do corpo: em <tfoot> o gerador de PDF repete a
+      // linha em cada página que a tabela ocupa e o subtotal parece aparecer duas vezes
+      '<tbody>' + linhas +
+      '<tr class="subtotal"><td colspan="8">Subtotal Glosa ' + _esc_(_tituloCombustivel_(g.combustivel)) + '</td>' +
+      '<td class="num forte">' + _decBR_(g.subtotal) + '</td></tr></tbody></table>';
   };
 
   return '<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><style>' +
@@ -5560,7 +5562,7 @@ function _htmlRelatorioGlosa_(d, sessao) {
     'th { background: #0B2C5C; color: #fff; padding: 5px 6px; font-size: 8pt; text-align: left; }' +
     'td { padding: 3px 6px; border-bottom: 1px solid #E3E8F0; font-size: 8.5pt; }' +
     'tr:nth-child(even) td { background: #F6F8FC; }' +
-    'tfoot td { background: #E8EEFA !important; font-weight: bold; border-top: 2px solid #0B2C5C; }' +
+    'tr.subtotal td { background: #E8EEFA !important; font-weight: bold; border-top: 2px solid #0B2C5C; page-break-inside: avoid; }' +
     '.num { text-align: right; font-variant-numeric: tabular-nums; } .c { text-align: center; }' +
     '.mono { font-family: "Courier New", monospace; } .forte { font-weight: bold; }' +
     'table.total { width: 100%; border-collapse: collapse; margin-top: 4px; table-layout: fixed; }' +
