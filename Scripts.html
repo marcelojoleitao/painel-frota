@@ -74,7 +74,7 @@ function val(id) { const e = el(id); return e ? e.value : ''; }
 function ouvir(id, ev, fn) { const e = el(id); if (e) e.addEventListener(ev, fn); }
 
 /* ---------- Estado ---------- */
-const VERSAO_PAINEL = '2.99.1';
+const VERSAO_PAINEL = '2.99.2';
 const CHAVE_FILTROS_OCULTOS = 'painelFrotaFiltrosOcultos';
 const CHAVE_TOKEN = 'painel_frota_token';
 const ESTADO = {
@@ -2904,9 +2904,9 @@ function gerarGlosa() {
       if (status) status.innerHTML = entregarPdf(r);
       if (resultado) resultado.innerHTML = `<div class="grade-dados" style="margin-top:10px">
         <div class="dado"><div class="k">Total da glosa</div><div class="v ${r.total ? 'alerta-txt' : 'ok-txt'}">${fmtMoeda(r.total)}</div></div>
-        <div class="dado"><div class="k">Acima do teto</div><div class="v">${fmtInt(r.comGlosa)} de ${fmtInt(r.avaliados)}</div></div>
+        <div class="dado"><div class="k">Acima do teto</div><div class="v">${fmtInt(r.comGlosa)} de ${fmtInt(r.conferidos != null ? r.conferidos : r.avaliados)} conferidos</div></div>
         ${r.grupos.map(g => `<div class="dado"><div class="k">${esc(g.combustivel)}</div><div class="v">${fmtMoeda(g.subtotal)} <small style="font-weight:500; color:var(--tinta-suave)">${g.itens} item(ns)</small></div></div>`).join('')}
-      </div>${avisoGlosaZerada(r, comp)}${r.semTeto && r.semTeto.length ? `<div class="cartao-dica">Sem teto publicado na ANP: ${esc(r.semTeto.join('; '))}</div>` : ''}`;
+      </div>${avisoGlosaZerada(r, comp)}${avisosApuracaoGlosa(r)}`;
     },
     e => { btn.disabled = false; btn.textContent = 'Gerar PDF'; if (status) status.textContent = ''; falhaNoCartao('glosa-result', e); });
   if (run) run.gerarRelatorioGlosa(ESTADO.token, comp, escolhidos);
@@ -7208,6 +7208,22 @@ function renderHistoricoImport(c) {
 
 
 
+/**
+ * Avisos que valem com ou sem glosa: transações sem teto do estado na série da ANP
+ * (apuração incompleta — não são glosa zero) e combustíveis sem referência na ANP.
+ */
+function avisosApuracaoGlosa(r) {
+  let h = '';
+  if (r.semTetoQtd && r.total > 0) {   // com total zero, avisoGlosaZerada já explica
+    h += `<div class="cartao-dica" style="border-left:3px solid var(--vermelho)">
+      <b style="color:var(--vermelho)">Apuração incompleta:</b> ${fmtInt(r.semTetoQtd)} abastecimento(s) não têm preço máximo do estado
+      na série da ANP e não foram comparados. A glosa pode ser maior que ${fmtMoeda(r.total)}.</div>`;
+  }
+  if (r.semTeto && r.semTeto.length) h += `<div class="cartao-dica">Sem teto do estado na série da ANP: ${esc(r.semTeto.join('; '))}</div>`;
+  if (r.semReferencia && r.semReferencia.length) h += `<div class="cartao-dica">Fora da glosa (sem referência na ANP): ${esc(r.semReferencia.join('; '))}</div>`;
+  return h;
+}
+
 /** Explica por que a glosa deu zero — faltou teto, ou estava tudo dentro dele. */
 function avisoGlosaZerada(r, competencia) {
   if (r.total > 0) return '';
@@ -7292,12 +7308,12 @@ function gerarGlosaDoProcesso(competencia) {
           <div class="dado"><div class="k">Total da glosa</div>
             <div class="v ${r.total ? 'alerta-txt' : 'ok-txt'}">${fmtMoeda(r.total)}</div></div>
           <div class="dado"><div class="k">Acima do teto</div>
-            <div class="v">${fmtInt(r.comGlosa)} de ${fmtInt(r.avaliados)}</div></div>
+            <div class="v">${fmtInt(r.comGlosa)} de ${fmtInt(r.conferidos != null ? r.conferidos : r.avaliados)} conferidos</div></div>
         </div>
         ${r.total ? `<div class="cartao-dica" style="border-left:3px solid var(--ambar)">
           Lance <b>${fmtMoeda(r.total)}</b> na coluna <b>Glosa Preços Abusivos</b> da aba de títulos, na competência ${esc(competencia)},
           para que a composição do processo passe a descontar esse valor.</div>` : avisoGlosaZerada(r, competencia)}
-        ${r.semTeto && r.semTeto.length ? `<div class="cartao-dica">Sem teto publicado na ANP: ${esc(r.semTeto.join('; '))}</div>` : ''}`;
+        ${avisosApuracaoGlosa(r)}`;
     },
     e => { if (btn) { btn.disabled = false; btn.textContent = 'Gerar PDF'; } if (status) status.textContent = ''; falhaNoCartao('proc-glosa-result', e); });
   if (run) run.gerarRelatorioGlosa(ESTADO.token, competencia, escolhidos);

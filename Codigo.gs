@@ -16,7 +16,7 @@
  */
 
 /** Versão deste arquivo — o painel compara com a versão da interface. */
-const CODIGO_VERSAO = '2.99.1';
+const CODIGO_VERSAO = '2.99.2';
 
 const CONFIG = {
   ID_BASE:        '1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8',
@@ -2736,28 +2736,116 @@ function importarBase(token, tipo, arquivo) {
 }
 
 /**
- * Abastecimento: o arquivo já vem na ordem das colunas de destino.
+ * Abastecimento: cada coluna do arquivo vai para a coluna de MESMO NOME da AbastBD
+ * (cabeçalho da própria aba). Antes era por posição — e quando a Ticket acrescentou
+ * uma coluna no relatório (set/2026), tudo a partir da coluna U passou a ser gravado
+ * uma coluna à direita: CIDADE recebia o bairro, UF recebia a cidade, a lotação foi
+ * para outra coluna e a glosa da ANP ficou sem estado para comparar.
  * Duplicada é a transação com o mesmo CÓDIGO (A) e o mesmo SERVIÇO (M): a Ticket
  * repete o código para serviços diferentes, e esses não são duplicados.
  */
 function _importarAbast_(destino, dados) {
-  const existentes = _codigosExistentes_(destino, 12);
+  // cabeçalho da AbastBD (linha com CODIGO TRANSACAO nas primeiras 5)
+  const topo = destino.getRange(1, 1, Math.min(5, Math.max(1, destino.getLastRow())), CONFIG.DEST_COLS).getValues();
+  let cabDestino = null;
+  for (let i = 0; i < topo.length && !cabDestino; i++) {
+    if (topo[i].some(c => _normCab_(c) === 'CODIGO TRANSACAO')) cabDestino = topo[i].map(c => _normCab_(c));
+  }
+  if (!cabDestino) throw new Error('Não encontrei o cabeçalho (CODIGO TRANSACAO) nas primeiras linhas da ' + destino.getName() + '.');
+  // cabeçalho do arquivo
+  let linhaCab = -1;
+  for (let r = 0; r < Math.min(10, dados.length) && linhaCab < 0; r++) {
+    if (dados[r].some(c => _normCab_(c) === 'CODIGO TRANSACAO')) linhaCab = r;
+  }
+  if (linhaCab < 0) throw new Error('Não encontrei a linha de cabeçalho ("CODIGO TRANSACAO") no arquivo de abastecimento.');
+  const mapa = {};
+  dados[linhaCab].forEach((h, i) => { const k = _normCab_(h); if (k && mapa[k] === undefined) mapa[k] = i; });
+  const origemDe = cabDestino.map(h => h ? _resolverColuna_(mapa, h) : -1);
+  // sem estas o painel não funciona: melhor recusar do que gravar deslocado
+  const exigidas = ['CODIGO TRANSACAO', 'DATA TRANSACAO', 'PLACA', 'SERVICO', 'TIPO COMBUSTIVEL', 'LITROS', 'VL/LITRO', 'VALOR EMISSAO', 'CIDADE', 'UF'];
+  const faltam = exigidas.filter(h => { const j = cabDestino.indexOf(h); return j < 0 || origemDe[j] < 0; });
+  if (faltam.length) throw new Error('Colunas não encontradas no arquivo ou na ' + destino.getName() + ': ' + faltam.join(', ') + '. Nada foi gravado.');
+  const iCod = cabDestino.indexOf('CODIGO TRANSACAO'), iServ = cabDestino.indexOf('SERVICO'), iData = cabDestino.indexOf('DATA TRANSACAO');
+
+  const existentes = _codigosExistentes_(destino, iServ);
   const novos = {}, inserir = [];
   let lidos = 0, duplicados = 0, menor = '', maior = '';
-  for (let i = 1; i < dados.length; i++) {
-    const linha = dados[i];
-    const codigo = _codigoTransacao_(linha[0]);
+  for (let i = linhaCab + 1; i < dados.length; i++) {
+    const origem = dados[i];
+    const linha = origemDe.map(c => c > -1 ? (origem[c] === undefined ? '' : origem[c]) : '');
+    const codigo = _codigoTransacao_(linha[iCod]);
     if (!codigo) continue;
     lidos++;
-    const chave = codigo + '|' + _normCab_(linha[12]);
+    const chave = codigo + '|' + _normCab_(linha[iServ]);
     if (existentes[chave] || novos[chave]) { duplicados++; continue; }
-    const dia = _diaISO_(linha[4]);
+    const dia = _diaISO_(linha[iData]);
     if (dia) { if (!menor || dia < menor) menor = dia; if (!maior || dia > maior) maior = dia; }
     inserir.push(_ajustarLinha_(linha, CONFIG.DEST_COLS));
     novos[chave] = true;
   }
   if (inserir.length) destino.getRange(Math.max(destino.getLastRow() + 1, 2), 1, inserir.length, CONFIG.DEST_COLS).setValues(inserir);
   return { lidos: lidos, inseridos: inserir.length, duplicados: duplicados, periodo: menor ? _brDia_(menor) + ' a ' + _brDia_(maior) : '' };
+}
+
+/**
+ * CORREÇÃO (rodar no editor): desfaz o deslocamento das linhas da AbastBD gravadas
+ * depois que a Ticket acrescentou uma coluna ao relatório (a partir de set/2026).
+ * Linha deslocada = UF (AA) não é sigla de estado, INFORMACAO ADIDIONAL 1 (AB) é sigla
+ * e a coluna U repete o VALOR EMISSAO (T). Nelas, U:AN volta uma coluna para a
+ * esquerda (a cópia do valor sai); a última coluna (RESPONSAVEL) fica vazia, porque
+ * esse dado não chegou a ser gravado. Só reescreve U:AN das linhas deslocadas.
+ *     corrigirDeslocamentoAbastBD()       → só conta e mostra exemplos (não altera nada)
+ *     corrigirDeslocamentoAbastBD(true)   → corrige
+ */
+function corrigirDeslocamentoAbastBD(aplicar) {
+  const ss = SpreadsheetApp.openById(CONFIG.ID_BASE);
+  const aba = ss.getSheetByName(CONFIG.ABA_ABAST);
+  if (!aba) throw new Error('Aba ' + CONFIG.ABA_ABAST + ' não encontrada.');
+  const n = aba.getLastRow(), larg = CONFIG.DEST_COLS;
+  const valores = aba.getRange(1, 1, n, larg).getValues();
+  let iCab = -1;
+  for (let i = 0; i < Math.min(5, n) && iCab < 0; i++) if (valores[i].some(c => _normCab_(c) === 'CODIGO TRANSACAO')) iCab = i;
+  if (iCab < 0) throw new Error('Cabeçalho da AbastBD não encontrado.');
+  const cab = valores[iCab].map(c => _normCab_(c));
+  const iVal = cab.indexOf('VALOR EMISSAO'), iUf = cab.indexOf('UF'), iInf1 = cab.indexOf('INFORMACAO ADIDIONAL 1');
+  if (iVal !== 19 || iUf !== 26 || iInf1 !== 27) throw new Error('Layout da AbastBD diferente do esperado (VALOR EMISSAO em T, UF em AA, INFORMACAO ADIDIONAL 1 em AB). Nada foi alterado.');
+  const ehUf = v => /^[A-Z]{2}$/.test(String(v || '').trim()) && !!_siglaUf_(v);
+  const deslocadas = [];
+  for (let r = iCab + 1; r < n; r++) {
+    const l = valores[r];
+    if (!_codigoTransacao_(l[0])) continue;
+    const vT = _num_(l[19]), vU = _num_(l[20]);
+    if (!ehUf(l[26]) && ehUf(l[27]) && vT !== null && vU !== null && Math.abs(vT - vU) < 0.005) deslocadas.push(r);
+  }
+  Logger.log('Linhas deslocadas encontradas: ' + deslocadas.length);
+  if (!deslocadas.length) return { deslocadas: 0, corrigidas: 0 };
+  const meses = {};
+  deslocadas.forEach(r => { const d = _diaISO_(valores[r][4]); const k = d ? d.substring(0, 7) : '?'; meses[k] = (meses[k] || 0) + 1; });
+  Logger.log('Por mês: ' + JSON.stringify(meses));
+  Logger.log('Faixa: linhas ' + (deslocadas[0] + 1) + ' a ' + (deslocadas[deslocadas.length - 1] + 1));
+  const ex = valores[deslocadas[0]];
+  Logger.log('Exemplo (linha ' + (deslocadas[0] + 1) + ') hoje: CIDADE="' + ex[25] + '" UF="' + ex[26] + '" → depois: CIDADE="' + ex[26] + '" UF="' + ex[27] + '"');
+  if (aplicar !== true) { Logger.log('Simulação — nada alterado. Rode corrigirDeslocamentoAbastBD(true) para corrigir.'); return { deslocadas: deslocadas.length, corrigidas: 0, meses: meses }; }
+
+  const trava = LockService.getScriptLock();
+  trava.waitLock(60000);
+  try {
+    // grava em blocos de linhas contíguas, só U:AN (colunas 21 a 40)
+    let corrigidas = 0, k = 0;
+    while (k < deslocadas.length) {
+      let fim = k;
+      while (fim + 1 < deslocadas.length && deslocadas[fim + 1] === deslocadas[fim] + 1) fim++;
+      const bloco = [];
+      for (let j = k; j <= fim; j++) { const l = valores[deslocadas[j]]; bloco.push(l.slice(21, larg).concat([''])); }
+      aba.getRange(deslocadas[k] + 1, 21, bloco.length, larg - 20).setValues(bloco);
+      corrigidas += bloco.length; k = fim + 1;
+    }
+    SpreadsheetApp.flush();
+    try { limparCache(); } catch (e) {}
+    _logAcao_(ss, Session.getEffectiveUser().getEmail(), 'Correção AbastBD', '', corrigidas + ' linhas', 'colunas U:AN deslocadas desde set/2026 voltaram uma coluna — ' + JSON.stringify(meses));
+    Logger.log('Corrigidas: ' + corrigidas);
+    return { deslocadas: deslocadas.length, corrigidas: corrigidas, meses: meses };
+  } finally { trava.releaseLock(); }
 }
 
 /** Manutenção: a ordem das colunas varia; o arquivo é remapeado pelo nome do cabeçalho. */
@@ -3416,7 +3504,7 @@ function historicoImportacoes(token) {
     };
 
     juntar('abastBD', 'Transações de abastecimento', 'aba ' + CONFIG.ABA_ABAST,
-      ss.getSheetByName(CONFIG.ABA_ABAST), ['COMPETÊNCIA', 'COMPETENCIA']);
+      ss.getSheetByName(CONFIG.ABA_ABAST), ['COMPETÊNCIA', 'COMPETENCIA', 'MÊS/ANO', 'MES/ANO']);   // na AbastBD a coluna é MÊS/ANO
     juntar('manutBD', 'Transações de manutenção', 'aba ' + CONFIG.ABA_MANUT,
       ss.getSheetByName(CONFIG.ABA_MANUT), ['COMPETÊNCIA', 'COMPETENCIA']);
     juntar('anp', 'Série de preços da ANP', 'aba ' + CONFIG.ABA_ANP,
@@ -5020,7 +5108,7 @@ function _rotMesExtenso_(m) {
 // de glosa: lá o identificador do teto usava só a letra G e a série da ANP entrava
 // apenas com GASOLINA COMUM e OLEO DIESEL S10.
 const MAPA_COMBUSTIVEL_ANP = [
-  { re: /GASOLINA\s+ADITIVADA/i,      anp: 'GASOLINA COMUM',     letra: 'G' },
+  { re: /GASOLINA\s+ADITIVADA/i,      anp: 'GASOLINA ADITIVADA', letra: 'G' },
   { re: /GASOLINA/i,                  anp: 'GASOLINA COMUM',     letra: 'G' },
   { re: /DIESEL\s*S-?\s*10/i,         anp: 'OLEO DIESEL S10',    letra: 'D' },
   { re: /DIESEL/i,                    anp: 'OLEO DIESEL',        letra: 'D' },
@@ -5029,12 +5117,11 @@ const MAPA_COMBUSTIVEL_ANP = [
   { re: /GLP/i,                       anp: 'GLP',                letra: 'L' }
 ];
 /**
- * Combustíveis que entram na glosa por padrão — os mesmos da consulta da planilha:
- * DIESEL S-10 COMUM, GASOLINA COMUM e GASOLINA ADITIVADA. Os demais aparecem
- * na lista, desmarcados, e podem ser incluídos na hora de gerar.
+ * Combustíveis que entram na glosa por padrão: todos os que têm produto
+ * correspondente na ANP (TR 27.4.4 — a glosa é por tipo de combustível).
+ * ARLA 32, FLEX e similares não têm referência e ficam fora (listados à parte).
  */
-const GLOSA_COMBUSTIVEIS_PADRAO = [/^DIESEL\s*S-?\s*10\s+COMUM$/i, /^GASOLINA\s+COMUM$/i, /^GASOLINA\s+ADITIVADA$/i];
-function _combustivelPadraoGlosa_(nome) { return GLOSA_COMBUSTIVEIS_PADRAO.some(re => re.test(String(nome || '').trim())); }
+function _combustivelPadraoGlosa_(nome) { return !!_produtoAnp_(String(nome || '').trim()); }
 
 function _produtoAnp_(combustivel) {
   const c = String(combustivel || '');
@@ -5245,8 +5332,8 @@ function _calcularGlosa_(ss, competencia, combustiveis) {
         iCid = c('CIDADE'), iServ = c('SERVICO');
   const filtro = (combustiveis && combustiveis.length) ? combustiveis.map(x => String(x).toUpperCase()) : null;
 
-  const grupos = {}, semTeto = {};
-  let total = 0, avaliados = 0, comGlosa = 0;
+  const grupos = {}, semTeto = {}, semReferencia = {};
+  let total = 0, avaliados = 0, conferidos = 0, comGlosa = 0, semTetoQtd = 0;
   const mesAlvo = competencia;
   const ajustes = _ajustesCompetencia_(ss, 'abast');
   for (let r = tab.inicio; r < valores.length; r++) {
@@ -5260,25 +5347,28 @@ function _calcularGlosa_(ss, competencia, combustiveis) {
     if (!combustivel) continue;
     if (filtro && filtro.indexOf(combustivel) < 0) continue;
     const produto = _produtoAnp_(combustivel);
-    if (!produto) continue;
-    const uf = String(l[iUf] || '').trim().toUpperCase();
+    // sem referência na ANP (ARLA 32, FLEX…): fora da glosa, mas listado à parte
+    if (!produto) { semReferencia[combustivel] = (semReferencia[combustivel] || 0) + 1; continue; }
+    const ufBruta = String(l[iUf] || '').trim().toUpperCase();
+    const uf = _siglaUf_(ufBruta);                  // aceita sigla (CE) ou nome do estado (CEARA)
     const litros = _num_(l[iLit]) || 0;
     const preco = _num_(l[iVlL]) || 0;
-    if (!uf || litros <= 0 || preco <= 0) continue;
+    if (litros <= 0 || preco <= 0) continue;
     avaliados++;
-    // o teto é o do mês em que o abastecimento aconteceu, mesmo quando a
-    // transação foi faturada (ajustada) noutra competência
+    // TR 27.4.3 / 27.4.3.1: o teto é o PREÇO MÁXIMO do ESTADO (Resumo Mensal por Estado),
+    // nunca de município ou região. Chave = mês da transação + UF + produto ANP.
+    // O mês é o do abastecimento, mesmo quando a transação foi faturada noutra competência.
     const compDia = dia.substring(5, 7) + '/' + dia.substring(0, 4);
-    const chave = compDia + '|' + uf + '|' + _normCab_(produto.anp);
-    const teto = tetos[chave];
+    const teto = uf ? tetos[compDia + '|' + uf + '|' + _normCab_(produto.anp)] : undefined;
     if (teto === undefined) {
-      const k = produto.anp + ' / ' + uf;
-      semTeto[k] = (semTeto[k] || 0) + 1;
+      const k = produto.anp + ' / ' + (uf || ('UF inválida: "' + (ufBruta || 'vazia') + '"'));
+      semTeto[k] = (semTeto[k] || 0) + 1; semTetoQtd++;
       continue;
     }
+    conferidos++;
     if (preco <= teto) continue;
-    // arredonda cada produto antes de subtrair — é assim que a planilha calcula
-    const glosa = Math.round(preco * litros * 100) / 100 - Math.round(teto * litros * 100) / 100;
+    // TR 27.4.4: glosa = (preço pago − máximo do estado) × litros, em 2 casas, por transação
+    const glosa = Math.round((preco - teto) * litros * 100) / 100;
     if (glosa <= 0) continue;
     comGlosa++; total += glosa;
     const g = grupos[combustivel] || (grupos[combustivel] = { combustivel: combustivel, anp: produto.anp, itens: [], subtotal: 0 });
@@ -5290,7 +5380,8 @@ function _calcularGlosa_(ss, competencia, combustiveis) {
   const lista = Object.keys(grupos).sort().map(k => grupos[k]);
   lista.forEach(g => g.itens.sort((a, b) => b.glosa - a.glosa));
   return { competencia: competencia, grupos: lista, total: Math.round(total * 100) / 100,
-           avaliados: avaliados, comGlosa: comGlosa, semTeto: semTeto };
+           avaliados: avaliados, conferidos: conferidos, comGlosa: comGlosa, semTeto: semTeto,
+           semTetoQtd: semTetoQtd, semReferencia: semReferencia };
 }
 
 /** Combustíveis disponíveis na competência (para o painel montar as opções). */
@@ -5323,12 +5414,14 @@ function gerarRelatorioGlosa(token, competencia, combustiveis) {
     const nome = 'Relatorio_Glosa_Abastecimento_' + competencia.replace('/', '-') + '.pdf';
     const pdf = _entregarPdf_(Utilities.newBlob(html, 'text/html', 'tmp.html').getAs('application/pdf').setName(nome), nome);
     _gravarResumoGlosa_(ss, competencia, dados.total);
-    _logAcao_(p.ss, p.sessao.email, 'Relatório de glosa', '', competencia, 'total ' + _moedaBR_(dados.total) + ' | ' + dados.comGlosa + ' de ' + dados.avaliados + ' abastecimentos');
-    const semTetoQtd = Object.keys(dados.semTeto).reduce((t, k) => t + dados.semTeto[k], 0);
+    _logAcao_(p.ss, p.sessao.email, 'Relatório de glosa', '', competencia, 'total ' + _moedaBR_(dados.total) + ' | ' + dados.comGlosa + ' acima do teto de ' + dados.conferidos + ' conferidos' + (dados.semTetoQtd ? ' | ' + dados.semTetoQtd + ' SEM TETO (apuração incompleta)' : ''));
+    const semTetoQtd = dados.semTetoQtd;
     const anp = _panoramaAnp_(ss, competencia);
     const tetosDaComp = anp.tetos;
     return { ok: true, nome: nome, link: pdf.link || '', base64: pdf.base64 || '', aviso: pdf.aviso || '', total: dados.total, comGlosa: dados.comGlosa,
-             avaliados: dados.avaliados, grupos: dados.grupos.map(g => ({ combustivel: g.combustivel, subtotal: g.subtotal, itens: g.itens.length })),
+             avaliados: dados.avaliados, conferidos: dados.conferidos, incompleto: semTetoQtd > 0,
+             semReferencia: Object.keys(dados.semReferencia).sort().map(k => k + ' (' + dados.semReferencia[k] + ')'),
+             grupos: dados.grupos.map(g => ({ combustivel: g.combustivel, subtotal: g.subtotal, itens: g.itens.length })),
              semTeto: Object.keys(dados.semTeto).map(k => k + ' (' + dados.semTeto[k] + ')'),
              // para a tela poder dizer POR QUE o total é zero
              semTetoQtd: semTetoQtd, tetosDaCompetencia: tetosDaComp, anp: anp };
@@ -5477,7 +5570,7 @@ function _htmlRelatorioGlosa_(d, sessao) {
 
     '<div class="metodo">' +
     'Comparativo de preços de abastecimentos realizados pela Frota da SPRF/CE através da Plataforma TicketCar × Preços Máximos de Revenda para combustíveis conforme série histórica do Relatório de Defesa da Concorrência da <b>Agência Nacional do Petróleo, Gás Natural e Biocombustíveis — ANP</b>, disponibilizada no sítio eletrônico: https://www.gov.br/anp/pt-br/assuntos/precos-e-defesa-da-concorrencia/precos/precos-revenda-e-de-distribuicao-combustiveis/serie-historica-do-levantamento-de-precos<br><br>' +
-    '<b>Método:</b> o relatório compara o preço por litro pago no ato do abastecimento com o preço máximo de revenda por litro do relatório da ANP, no mesmo mês e na mesma unidade da federação, e calcula o valor do abastecimento pago que excedeu, para que seja aplicada glosa ao pagamento da fatura do mês de referência, utilizando-se arredondamento para duas casas decimais.' +
+    '<b>Método:</b> o relatório compara o preço por litro pago no ato do abastecimento com o preço máximo de revenda por litro do relatório da ANP, no mesmo mês e na mesma unidade da federação (tabela "Resumo Mensal por Estado", coluna Preço Máximo — TR, itens 27.4.3 e 27.4.3.1; não são usados preços por município ou região), e calcula o valor do abastecimento pago que excedeu, para que seja aplicada glosa ao pagamento da fatura do mês de referência, utilizando-se arredondamento para duas casas decimais.' +
     '</div>' +
 
     (d.grupos.length
@@ -5486,8 +5579,11 @@ function _htmlRelatorioGlosa_(d, sessao) {
 
     '<table class="total"><tr><td>Total Glosa Abastecimento</td><td class="r">' + _moedaBR_(d.total) + '</td></tr></table>' +
 
-    '<div class="rodape">' + d.comGlosa + ' de ' + d.avaliados + ' abastecimentos da competência excederam o teto da ANP. ' +
-    (Object.keys(d.semTeto).length ? 'Sem teto publicado na série da ANP: ' + _esc_(Object.keys(d.semTeto).map(k => k + ' — ' + d.semTeto[k] + ' registro(s)').join('; ')) + '. ' : '') +
+    (d.semTetoQtd ? '<div class="vazio" style="border:1px solid #B23A2E; color:#B23A2E; text-align:left">' +
+      '<b>Apuração incompleta:</b> ' + d.semTetoQtd + ' abastecimento(s) sem preço máximo do estado na série da ANP — não foram comparados: ' +
+      _esc_(Object.keys(d.semTeto).map(k => k + ' — ' + d.semTeto[k] + ' registro(s)').join('; ')) + '.</div>' : '') +
+    '<div class="rodape">' + d.comGlosa + ' de ' + d.conferidos + ' abastecimentos conferidos com o teto da ANP excederam o preço máximo. ' +
+    (Object.keys(d.semReferencia || {}).length ? 'Fora da glosa, sem referência na ANP: ' + _esc_(Object.keys(d.semReferencia).sort().map(k => k + ' — ' + d.semReferencia[k] + ' registro(s)').join('; ')) + '. ' : '') +
     'Gerado pelo Painel da Frota — 16ª SPRF/CE em ' + agora + ' por ' + _esc_(sessao.email) + '.</div>' +
     '</body></html>';
 }
