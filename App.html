@@ -254,17 +254,38 @@
     var m = document.getElementById('carregando-msg');
     if (m) m.textContent = t;
   };
+  // Às vezes a chamada ao servidor se perde e nunca volta (nem sucesso nem falha).
+  // Sem limite, a tela ficava girando para sempre: agora, sem resposta em 20 s,
+  // tenta de novo (até 3 vezes) e, se ainda assim nada, mostra a mensagem.
+  var LIMITE_MS = 20000, MAX_TENTATIVAS = 3;
+  var tentativa = 0, injetado = false, relogio = null;
   var injetar = function (js) {
+    if (injetado) return;                         // resposta atrasada de uma tentativa anterior
+    clearTimeout(relogio);
     if (!js || js.length < 1000) { aviso('Falha ao carregar o painel (resposta vazia). Recarregue a página.'); return; }
+    injetado = true;
     var s = document.createElement('script');
     s.textContent = js;
     document.body.appendChild(s);
   };
+  var falhou = function (e) {
+    if (injetado) return;
+    clearTimeout(relogio);
+    if (tentativa < MAX_TENTATIVAS) { pedir(); return; }
+    aviso('Falha ao carregar o painel: ' + (e && e.message ? e.message : e) + ' Recarregue a página (F5).');
+  };
+  var pedir = function () {
+    tentativa++;
+    if (tentativa > 1) aviso('O servidor está demorando — tentando de novo (' + tentativa + '/' + MAX_TENTATIVAS + ')…');
+    relogio = setTimeout(function () {
+      if (injetado) return;
+      if (tentativa < MAX_TENTATIVAS) pedir();
+      else aviso('O servidor do Google não respondeu após ' + MAX_TENTATIVAS + ' tentativas. Aguarde um minuto e recarregue a página (F5).');
+    }, LIMITE_MS);
+    google.script.run.withSuccessHandler(injetar).withFailureHandler(falhou).obterScriptsJs();
+  };
   if (!window.google || !google.script || !google.script.run) { aviso('Ambiente sem conexão com o servidor.'); return; }
-  google.script.run
-    .withSuccessHandler(injetar)
-    .withFailureHandler(function (e) { aviso('Falha ao carregar o painel: ' + (e && e.message ? e.message : e)); })
-    .obterScriptsJs();
+  pedir();
 })();
 </script>
 </body>

@@ -1088,14 +1088,30 @@ function carregar(forcar) {
   cls('tela-carregando', 'erro', false); cls('btn-tentar', 'oculto', true); cls('btn-voltar-login', 'oculto', true);
   txt('carregando-titulo', forcar ? 'Atualizando Frota 16ª SPRF' : 'Acessando Frota 16ª SPRF');
   txt('carregando-msg', 'Lendo os dados e preparando o painel…');
+  // limite de espera: se a chamada se perder, mostra o erro com "Tentar de novo"
+  // em vez de girar para sempre. Uma resposta que chegue depois ainda é aproveitada.
+  const pedido = (ESTADO.pedidoCarga = (ESTADO.pedidoCarga || 0) + 1);
+  const aviso = setTimeout(() => {
+    if (ESTADO.pedidoCarga === pedido) txt('carregando-msg', 'O servidor está demorando mais que o normal… aguarde.');
+  }, 25000);
+  const limite = setTimeout(() => {
+    if (ESTADO.pedidoCarga !== pedido) return;
+    falhaCarga('O servidor do Google não respondeu em 60 segundos. Clique em "Tentar de novo".');
+  }, 60000);
   google.script.run
     .withSuccessHandler(dados => {
+      clearTimeout(aviso); clearTimeout(limite);
+      if (ESTADO.pedidoCarga !== pedido) return;   // já existe um pedido mais novo
       if (sessaoExpirou(dados)) return;
       if (!dados || dados.erro) return falhaCarga(dados ? dados.erro : 'Resposta vazia do servidor.');
       iniciar(dados);
       if (forcar) toast('Dados relidos da planilha às ' + dados.meta.atualizadoEm);
     })
-    .withFailureHandler(e => falhaCarga(e && e.message ? e.message : String(e)))
+    .withFailureHandler(e => {
+      clearTimeout(aviso); clearTimeout(limite);
+      if (ESTADO.pedidoCarga !== pedido) return;
+      falhaCarga(e && e.message ? e.message : String(e));
+    })
     .carregarDados(ESTADO.token, !!forcar);
 }
 
