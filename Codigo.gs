@@ -16,7 +16,7 @@
  */
 
 /** Versão deste arquivo — o painel compara com a versão da interface. */
-const CODIGO_VERSAO = '2.99.3';
+const CODIGO_VERSAO = '2.99.4';
 
 const CONFIG = {
   ID_BASE:        '1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8',
@@ -91,8 +91,8 @@ const CONFIG = {
   // normal: fórmula ou cor = bloqueado.
   EDICAO_EXCECOES: ['fotoFD', 'fotoLE', 'fotoTR', 'fotoLD', 'linkCrlv', 'linkTomb', 'unidTomb'],
 
-  // Fotos das viaturas (mesma pasta do consultas_detran.py)
-  PASTA_FOTOS: '1RXE1xx0GPYZhtZAuWArmU9z7RVueOcUT',
+  // Fotos das viaturas — Frota 16ª SPRF - Documentos/FOTOS (conta do painel; antiga: 1RXE1xx0GPYZhtZAuWArmU9z7RVueOcUT)
+  PASTA_FOTOS: '1Kw1aeRUjAwqlcHRdZKX-3ixBJQpIpR-x',
   // CRLVs baixados/anexados (mesma pasta do consultas_detran.py)
   PASTA_CRLV: '1Kh3AM9sfoqmsCtU6WJfxIvQATvLOilID',   // Frota 16ª SPRF - Documentos/CRLVs (conta do painel; antiga: 1RAs2cZEE4MzQJHKRiYKZFLefYrQcSAcC)
   // Termos de tombamento (vazio = usa a pasta dos CRLVs)
@@ -2651,19 +2651,69 @@ function obterFotoViatura(token, placa, angulo) {
 function salvarFotoViatura(token, placa, angulo, base64, tipoMime) {
   const sessao = _sessao_(token);
   if (!sessao) return { expirado: true };
+  if (!base64 || base64.length < 100) return { ok: false, erro: 'Arquivo vazio.' };
+  if (base64.length > 8 * 1024 * 1024) return { ok: false, erro: 'Foto muito grande mesmo após compressão (limite ~6 MB).' };
+  return _gravarFotoViatura_(sessao, placa, angulo, 'envio pelo painel', (pasta, nome) =>
+    pasta.createFile(Utilities.newBlob(Utilities.base64Decode(base64), tipoMime || 'image/jpeg', nome)));
+}
+
+/**
+ * Foto por LINK — o mesmo resultado do "Enviar foto", para quem não opera a janela de
+ * escolher arquivo (extensão do Chrome, rotinas externas). Aceita:
+ *   • Google Drive: link do arquivo (/file/d/ID, open?id=, uc?id=, docs…/d/ID) ou o ID puro —
+ *     o arquivo é COPIADO para a pasta FOTOS (passa a ser da conta do painel e não depende
+ *     de quem enviou); a conta do painel precisa conseguir abrir o original;
+ *   • link direto https (ex.: Dropbox — o de compartilhamento vira dl=1) — baixado e gravado.
+ * Confere que é imagem. A foto antiga não é apagada; só o link da ConsultaBD muda.
+ */
+function salvarFotoPorLink(token, placa, angulo, link) {
+  const sessao = _sessao_(token);
+  if (!sessao) return { expirado: true };
+  const t = String(link || '').trim();
+  if (!t) return { ok: false, erro: 'Cole o link da foto.' };
+  const LIMITE = 15 * 1024 * 1024;
+  if (_ehLinkDrive_(t)) {
+    const id = _idDrive_(t) || (t.match(/^([\w-]{20,})$/) || [])[1] || (t.match(/\/d\/([\w-]{20,})/) || [])[1];
+    if (!id) return { ok: false, erro: 'Não reconheci o link do Google Drive. Use o link do arquivo (…/file/d/ID/…) ou o ID.' };
+    let original;
+    try { original = DriveApp.getFileById(id); }
+    catch (e) { return { ok: false, erro: 'A conta do painel não consegue abrir esse arquivo do Drive. Compartilhe com ela ou deixe "qualquer pessoa com o link". [' + (e.message || e) + ']' }; }
+    const mime = String(original.getMimeType() || '');
+    if (mime.indexOf('image/') !== 0) return { ok: false, erro: 'O arquivo do link não é imagem (' + (mime || 'tipo desconhecido') + ').' };
+    if (original.getSize() > LIMITE) return { ok: false, erro: 'Imagem acima de 15 MB.' };
+    return _gravarFotoViatura_(sessao, placa, angulo, 'link do Drive (' + id + ')', (pasta, nome) => original.makeCopy(nome, pasta));
+  }
+  let a;
+  try { a = _baixarLinkDireto_(t, LIMITE); }
+  catch (e) { return { ok: false, erro: 'Não consegui baixar o link: ' + String(e.message || e) }; }
+  const b = a.bytes;
+  const ehImagem = /^image\//.test(a.mime) ||
+    (b[0] === 0xFF && b[1] === 0xD8) ||                                   // JPEG
+    (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47) ||  // PNG
+    (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46);    // WEBP (RIFF)
+  if (!ehImagem) return { ok: false, erro: 'O arquivo do link não é imagem (' + a.nome + ', ' + a.mime + ').' };
+  const mime = /^image\//.test(a.mime) ? a.mime : (b[0] === 0x89 ? 'image/png' : b[0] === 0x52 ? 'image/webp' : 'image/jpeg');
+  return _gravarFotoViatura_(sessao, placa, angulo, 'link direto (' + String(t).split('?')[0].substring(0, 120) + ')',
+    (pasta, nome) => pasta.createFile(Utilities.newBlob(b, mime, nome)));
+}
+
+/**
+ * Parte comum do envio e do link: cria o arquivo na pasta FOTOS (com a função
+ * recebida), compartilha para leitura, grava o link na coluna do ângulo e registra.
+ */
+function _gravarFotoViatura_(sessao, placa, angulo, origem, criarArquivo) {
   if (!sessao.admin) return { ok: false, erro: 'Apenas o administrador pode enviar fotos.' };
   if (!CONFIG.PASTA_FOTOS) return { ok: false, erro: 'Defina CONFIG.PASTA_FOTOS (ID da pasta do Drive) para habilitar o envio.' };
   placa = String(placa || '').trim().toUpperCase();
   angulo = String(angulo || '').trim().toUpperCase();
   const campo = { FD: 'fotoFD', LE: 'fotoLE', TR: 'fotoTR', LD: 'fotoLD' }[angulo];
   if (!campo) return { ok: false, erro: 'Ângulo inválido: ' + angulo };
-  if (!base64 || base64.length < 100) return { ok: false, erro: 'Arquivo vazio.' };
-  if (base64.length > 8 * 1024 * 1024) return { ok: false, erro: 'Foto muito grande mesmo após compressão (limite ~6 MB).' };
 
   const trava = LockService.getScriptLock();
   try { trava.waitLock(20000); } catch (e) { return { ok: false, erro: 'Outra gravação em andamento. Tente de novo.' }; }
   try {
-    const aba = SpreadsheetApp.openById(CONFIG.ID_BASE).getSheetByName(CONFIG.ABA_BASE);
+    const ss = SpreadsheetApp.openById(CONFIG.ID_BASE);
+    const aba = ss.getSheetByName(CONFIG.ABA_BASE);
     const mapa = _mapaEdicao_(aba);
     const info = mapa.porCampo[campo];
     if (!info) return { ok: false, erro: 'Coluna ' + angulo + ' não encontrada na ConsultaBD.' };
@@ -2672,24 +2722,149 @@ function salvarFotoViatura(token, placa, angulo, base64, tipoMime) {
     const placas = aba.getRange(2, colPlaca, Math.max(1, aba.getLastRow() - 1), 1).getValues().map(l => String(l[0] || '').trim().toUpperCase());
     const posicao = placas.indexOf(placa);
     if (posicao < 0) return { ok: false, erro: 'Placa ' + placa + ' não encontrada.' };
+    const celula = aba.getRange(posicao + 2, info.col);
+    const linkAntigo = String(celula.getValue() || '');
 
-    const pasta = DriveApp.getFolderById(CONFIG.PASTA_FOTOS);
+    let pasta;
+    try { pasta = DriveApp.getFolderById(CONFIG.PASTA_FOTOS); }
+    catch (e) { return { ok: false, erro: 'A conta do painel não acessa a pasta de fotos (' + CONFIG.PASTA_FOTOS + '): ' + (e.message || e) }; }
     const carimbo = Utilities.formatDate(new Date(), CONFIG.FUSO, 'yyyyMMdd_HHmm');
     const nome = placa + '_' + angulo + '_' + carimbo + '.jpg';
-    const blob = Utilities.newBlob(Utilities.base64Decode(base64), tipoMime || 'image/jpeg', nome);
-    const arquivo = pasta.createFile(blob);
-    try { arquivo.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); }
-    catch (e) { Logger.log('Compartilhamento do arquivo restrito pela política do Drive: ' + e); }
+    const arquivo = criarArquivo(pasta, nome);
+    const compart = _compartilharFoto_(arquivo);
     const link = 'https://drive.google.com/uc?export=view&id=' + arquivo.getId();
-    aba.getRange(posicao + 2, info.col).setValue(link);
+    celula.setValue(link);
     SpreadsheetApp.flush();
     limparCache();
-    // limpa a data em cache da foto antiga desse ângulo
-    Logger.log('FOTO por ' + sessao.email + ' — ' + placa + ' ' + angulo + ' → ' + nome);
-    return { ok: true, link: link, id: arquivo.getId(), nome: nome };
+    _logAcao_(ss, sessao.email, 'Foto da viatura', placa, 'OK',
+      angulo + ' — ' + origem + ' | antigo: ' + (linkAntigo || '(vazio)') + ' | novo: ' + link + ' | compartilhamento: ' + compart);
+    Logger.log('FOTO por ' + sessao.email + ' — ' + placa + ' ' + angulo + ' → ' + nome + ' (' + origem + ')');
+    return { ok: true, link: link, id: arquivo.getId(), nome: nome, compartilhamento: compart };
   } catch (e) {
     return { ok: false, erro: String(e.message || e) };
   } finally { trava.releaseLock(); }
+}
+
+/**
+ * A ficha mostra a foto pela miniatura do Drive: precisa de leitura por link. Tenta
+ * "qualquer pessoa com o link"; se a política do domínio não deixar, "domínio com o link".
+ */
+function _compartilharFoto_(arquivo) {
+  try { arquivo.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); return 'qualquer pessoa com o link'; }
+  catch (e) {
+    try { arquivo.setSharing(DriveApp.Access.DOMAIN_WITH_LINK, DriveApp.Permission.VIEW); return 'domínio com o link'; }
+    catch (e2) { Logger.log('Compartilhamento da foto restrito pela política do Drive: ' + e2); return 'restrito (política do Drive)'; }
+  }
+}
+
+/* ------------------------------------------------------------
+   MIGRAÇÃO DAS FOTOS para a conta do painel (rodar no editor)
+   As fotos antigas são da conta de serviço python-453217 (só leitura para a
+   conta do painel). Copia cada foto ligada na ConsultaBD (FD/LE/TR/LD) para a
+   pasta FOTOS, compartilha e troca o link na célula. Não apaga nada.
+     simularMigracaoFotos()  → só preenche a aba MigracaoFotos (Status SIMULAÇÃO), sem copiar nem gravar
+                               (se o tempo acabar, rode de novo: continua de onde parou)
+     migrarFotosTeste()      → modo real só para as 3 primeiras viaturas com foto (conferir na ficha)
+     migrarFotosViaturas()   → modo real completo; para perto de 4,5 min e agenda a continuação sozinha
+   Retomável: o que já está na MigracaoFotos com Status OK não é copiado de novo.
+   ------------------------------------------------------------ */
+const MIGRACAO_FOTOS = {
+  aba: 'MigracaoFotos',
+  contaServico: 'python-453217@appspot.gserviceaccount.com',
+  limiteMs: 270000,
+  nomes: { FD: 'Frente', LE: 'LateralEsquerda', TR: 'Traseira', LD: 'LateralDireita' }
+};
+
+function simularMigracaoFotos() { return _migrarFotos_(true, 0); }
+function migrarFotosTeste() { return _migrarFotos_(false, 3); }
+function migrarFotosViaturas() { return _migrarFotos_(false, 0); }
+
+/** maxViaturas > 0 limita o modo real às N primeiras viaturas com foto a migrar (teste). */
+function _migrarFotos_(simular, maxViaturas) {
+  const inicio = Date.now();
+  const tempoOk = () => Date.now() - inicio < MIGRACAO_FOTOS.limiteMs;
+  const ss = SpreadsheetApp.openById(CONFIG.ID_BASE);
+  const pasta = DriveApp.getFolderById(CONFIG.PASTA_FOTOS);
+  const eu = String(Session.getEffectiveUser().getEmail() || '').toLowerCase();
+
+  // a pasta: leitura por link + conta de serviço como Editor (robôs Python gravam aqui)
+  if (!simular) {
+    try { pasta.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) {}
+    try {
+      if (!pasta.getEditors().some(u => String(u.getEmail()).toLowerCase() === MIGRACAO_FOTOS.contaServico)) pasta.addEditor(MIGRACAO_FOTOS.contaServico);
+    } catch (e) { Logger.log('Não compartilhei a pasta FOTOS com a conta de serviço: ' + e); }
+  }
+
+  let reg = ss.getSheetByName(MIGRACAO_FOTOS.aba);
+  if (!reg) { reg = ss.insertSheet(MIGRACAO_FOTOS.aba); reg.getRange(1, 1, 1, 8).setValues([['Placa', 'Posição', 'ID antigo', 'ID novo', 'Status', 'Mensagem', 'Data', 'Linha']]); reg.setFrozenRows(1); }
+  const feitos = {};          // id antigo → id novo (OK)
+  const jaSimulados = new Set();   // simulação retomável: não repete o que já listou
+  if (reg.getLastRow() > 1) reg.getRange(2, 1, reg.getLastRow() - 1, 5).getValues().forEach(l => {
+    if (l[4] === 'OK' && l[2] && l[3]) feitos[String(l[2])] = String(l[3]);
+    if (l[4] === 'SIMULAÇÃO' && l[2]) jaSimulados.add(String(l[2]));
+  });
+  const novos = new Set(Object.keys(feitos).map(k => feitos[k]));
+
+  const base = ss.getSheetByName(CONFIG.ABA_BASE);
+  const cab = base.getRange(1, 1, 1, base.getLastColumn()).getValues()[0].map(v => String(v || '').trim());
+  const idx = _mapearCampos_(cab);
+  const colPlaca = (idx.placa !== undefined ? idx.placa : 0);
+  const n = base.getLastRow();
+  const dados = base.getRange(2, 1, n - 1, base.getLastColumn()).getValues();
+  const formulas = base.getRange(2, 1, n - 1, base.getLastColumn()).getFormulas();
+  const agora = () => Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm:ss');
+  const linhasReg = [];
+  let copiadas = 0, puladas = 0, erros = 0, simuladas = 0, pendente = false, viaturas = 0, limiteAtingido = false;
+
+  for (let i = 0; i < dados.length && !pendente && !limiteAtingido; i++) {
+    const placa = String(dados[i][colPlaca] || '').trim().toUpperCase();
+    if (!placa) continue;
+    let mexeu = false;
+    for (const ang of ['FD', 'LE', 'TR', 'LD']) {
+      const c = idx['foto' + ang]; if (c === undefined) continue;
+      if (formulas[i][c]) continue;
+      const id = _idDrive_(dados[i][c]); if (!id) continue;
+      if (novos.has(id)) { puladas++; continue; }                     // já é cópia nova
+      if (simular && jaSimulados.has(id)) continue;
+      if (!tempoOk()) { pendente = true; break; }
+      try {
+        const arq = DriveApp.getFileById(id);
+        let dono = ''; try { dono = arq.getOwner() ? String(arq.getOwner().getEmail()).toLowerCase() : ''; } catch (e) {}
+        const naPasta = (() => { try { const it = arq.getParents(); while (it.hasNext()) if (it.next().getId() === CONFIG.PASTA_FOTOS) return true; } catch (e) {} return false; })();
+        if (dono === eu || naPasta) { puladas++; continue; }          // já é da conta do painel
+        const nome = placa + '_' + MIGRACAO_FOTOS.nomes[ang] + '.jpg';
+        if (simular) { linhasReg.push([placa, ang, id, '', 'SIMULAÇÃO', 'copiaria como ' + nome + ' (dono atual: ' + (dono || '?') + ')', agora(), i + 2]); simuladas++; continue; }
+        let novoId = feitos[id];
+        if (!novoId) {
+          const copia = arq.makeCopy(nome, pasta);
+          _compartilharFoto_(copia);
+          novoId = copia.getId(); feitos[id] = novoId; novos.add(novoId);
+        }
+        base.getRange(i + 2, c + 1).setValue('https://drive.google.com/uc?export=view&id=' + novoId);
+        linhasReg.push([placa, ang, id, novoId, 'OK', nome, agora(), i + 2]); copiadas++; mexeu = true;
+      } catch (e) {
+        linhasReg.push([placa, ang, id, '', 'ERRO', String(e.message || e).substring(0, 300), agora(), i + 2]); erros++;
+      }
+      if (linhasReg.length >= 25) { reg.getRange(reg.getLastRow() + 1, 1, linhasReg.length, 8).setValues(linhasReg); linhasReg.length = 0; }
+    }
+    if (mexeu) { viaturas++; if (maxViaturas > 0 && viaturas >= maxViaturas) limiteAtingido = true; }
+  }
+  if (linhasReg.length) reg.getRange(reg.getLastRow() + 1, 1, linhasReg.length, 8).setValues(linhasReg);
+  SpreadsheetApp.flush();
+  if (!simular) { try { limparCache(); } catch (e) {} }
+
+  // continuação automática (só no modo real)
+  ScriptApp.getProjectTriggers().forEach(t => { if (t.getHandlerFunction() === 'migrarFotosViaturas') ScriptApp.deleteTrigger(t); });
+  if (pendente && !simular && !(maxViaturas > 0)) ScriptApp.newTrigger('migrarFotosViaturas').timeBased().after(60 * 1000).create();
+
+  const res = (simular ? 'SIMULAÇÃO — ' + simuladas + ' foto(s) seriam copiadas' : 'Copiadas: ' + copiadas) +
+    ' | já da conta do painel: ' + puladas + ' | erros: ' + erros +
+    (maxViaturas > 0 ? ' | TESTE com ' + viaturas + ' viatura(s) — confira na ficha e veja a aba ' + MIGRACAO_FOTOS.aba :
+     pendente ? (simular ? ' | tempo esgotado — rode a simulação de novo para continuar' : ' | tempo esgotado — continua sozinha em 1 minuto') :
+     ' | ' + (simular ? 'simulação completa' : 'MIGRAÇÃO CONCLUÍDA'));
+  Logger.log(res);
+  if (!simular) _logAcao_(ss, eu, 'Migração de fotos', '', (pendente || maxViaturas > 0) ? 'PARCIAL' : 'CONCLUÍDA', res);
+  return res;
 }
 
 

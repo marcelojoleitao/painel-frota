@@ -74,7 +74,7 @@ function val(id) { const e = el(id); return e ? e.value : ''; }
 function ouvir(id, ev, fn) { const e = el(id); if (e) e.addEventListener(ev, fn); }
 
 /* ---------- Estado ---------- */
-const VERSAO_PAINEL = '2.99.3';
+const VERSAO_PAINEL = '2.99.4';
 const CHAVE_FILTROS_OCULTOS = 'painelFrotaFiltrosOcultos';
 const CHAVE_TOKEN = 'painel_frota_token';
 const ESTADO = {
@@ -1947,6 +1947,10 @@ function abrirFormViatura(placa) {
     if (inp.files && inp.files[0]) enviarFoto(placa, inp.dataset.ang, inp.files[0]);
     inp.value = '';
   }));
+  document.querySelectorAll('#gaveta-corpo [data-foto-link-btn]').forEach(b => b.addEventListener('click', () => enviarFotoPorLink(placa, b.dataset.fotoLinkBtn, b)));
+  document.querySelectorAll('#gaveta-corpo [data-foto-link]').forEach(inp => inp.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); enviarFotoPorLink(placa, inp.dataset.fotoLink, document.querySelector('#gaveta-corpo [data-foto-link-btn="' + inp.dataset.fotoLink + '"]')); }
+  }));
   ouvir('btn-ler-crlv', 'click', () => lerCrlv(placa, false));
   document.querySelectorAll('#gaveta-corpo input[data-doc]').forEach(inp => inp.addEventListener('change', () => {
     if (inp.files && inp.files[0]) enviarDocumento(placa, inp.dataset.doc, inp.files[0]);
@@ -2052,10 +2056,15 @@ function secaoFotosEdicao(v, porCampo) {
             <input type="file" accept="image/*" capture="environment" class="oculto" data-ang="${ang}"></label>
           ${url ? `<button class="btn claro" data-girar="${ang}" title="Girar 90° à direita e salvar">⟳ Girar</button>` : ''}
         </div>
-        <div class="foto-data foto-status" id="foto-status-${ang}"></div>`}
+        <div class="foto-link" style="display:flex; gap:4px; margin-top:4px">
+          <input type="url" data-foto-link="${ang}" placeholder="ou cole o link da foto (Drive ou Dropbox)"
+            style="flex:1; min-width:0; padding:4px 6px; border:1px solid var(--borda); border-radius:6px; font:inherit; font-size:11px">
+          <button type="button" class="btn claro" data-foto-link-btn="${ang}">Usar link</button>
+        </div>
+        <div class="foto-data foto-status" id="foto-status-${ang}" role="status"></div>`}
     </div>`;
   }).join('');
-  const aviso = habilitado ? 'A foto é comprimida no aparelho, salva na pasta do Drive e o link entra na ConsultaBD na hora. A antiga não é apagada — só o link muda.' :
+  const aviso = habilitado ? 'A foto é comprimida no aparelho, salva na pasta do Drive e o link entra na ConsultaBD na hora. Pelo link (Google Drive ou Dropbox), a imagem é copiada para a pasta de fotos do painel. A antiga não é apagada — só o link muda.' :
     'Envio desligado: preencha CONFIG.PASTA_FOTOS (ID da pasta do Drive) no Codigo.gs para habilitar.';
   return secao('Fotos da viatura', `<div class="fotos-edicao ${habilitado ? '' : 'desabilitado'}">${slots}</div><div class="cartao-dica">${aviso}</div>`);
 }
@@ -2081,6 +2090,36 @@ function _redimensionarImagem_(arquivo, maxLado, qualidade) {
   });
 }
 
+/** Atualiza a miniatura e o veículo na memória depois de gravar a foto. */
+function _fotoGravada_(placa, ang, r) {
+  const v = ESTADO.veiculos.find(x => x.placa === placa);
+  if (v) { v.fotos = v.fotos || {}; v.fotos[ang] = r.link; v.temFotos = 'Sim'; }
+  const slot = document.querySelector(`.foto-slot[data-ang="${ang}"] .foto`);
+  if (slot) { slot.classList.remove('sem'); slot.innerHTML = `<img src="https://drive.google.com/thumbnail?id=${r.id}&sz=w400"><span class="rotulo">${ang}</span>`; }
+}
+
+/** Foto por link (Google Drive ou link direto, ex.: Dropbox) — para quem não usa a janela de arquivos. */
+function enviarFotoPorLink(placa, ang, botao) {
+  if (!ESTADO.dados.fotosHabilitadas) { toast('Envio de fotos desligado (CONFIG.PASTA_FOTOS vazio).'); return; }
+  const campo = document.querySelector('#gaveta-corpo [data-foto-link="' + ang + '"]');
+  const link = campo ? campo.value.trim() : '';
+  const status = el('foto-status-' + ang);
+  const diga = (t, erro) => { if (status) { status.textContent = t; status.style.color = erro ? 'var(--vermelho, #B23A2E)' : ''; } };
+  if (!link) { diga('Cole o link antes de clicar em "Usar link".', true); return; }
+  if (!linkArquivoValido(link)) { diga('Link inválido: use um link do Google Drive ou um link direto https (ex.: Dropbox).', true); return; }
+  if (botao) botao.disabled = true;
+  diga('Copiando a foto do link…');
+  const run = servidor('salvarFotoPorLink', r => {
+    if (botao) botao.disabled = false;
+    if (!r || !r.ok) { const m = (r && r.erro) || 'Falha ao usar o link.'; diga('✗ ' + m, true); toast(m, true); return; }
+    if (campo) campo.value = '';
+    diga('Salva ✓ (' + r.nome + ')');
+    _fotoGravada_(placa, ang, r);
+    toast('Foto ' + ang + ' de ' + placa + ' atualizada na ConsultaBD');
+  }, e => { if (botao) botao.disabled = false; const m = 'Erro: ' + (e && e.message ? e.message : e); diga('✗ ' + m, true); toast(m, true); });
+  if (run) run.salvarFotoPorLink(ESTADO.token, placa, ang, link);
+}
+
 function enviarFoto(placa, ang, arquivo) {
   if (!ESTADO.dados.fotosHabilitadas) { toast('Envio de fotos desligado (CONFIG.PASTA_FOTOS vazio).'); return; }
   const status = el('foto-status-' + ang);
@@ -2094,10 +2133,7 @@ function enviarFoto(placa, ang, arquivo) {
           if (sessaoExpirou(r)) return;
           if (!r || !r.ok) { diga(''); toast((r && r.erro) || 'Falha no envio.'); return; }
           diga('Salva ✓');
-          const v = ESTADO.veiculos.find(x => x.placa === placa);
-          if (v) { v.fotos = v.fotos || {}; v.fotos[ang] = r.link; v.temFotos = 'Sim'; }
-          const slot = document.querySelector(`.foto-slot[data-ang="${ang}"] .foto`);
-          if (slot) { slot.classList.remove('sem'); slot.innerHTML = `<img src="https://drive.google.com/thumbnail?id=${r.id}&sz=w400"><span class="rotulo">${ang}</span>`; }
+          _fotoGravada_(placa, ang, r);
           toast('Foto ' + ang + ' de ' + placa + ' atualizada na ConsultaBD');
         })
         .withFailureHandler(e => { diga(''); toast('Erro no envio: ' + (e && e.message ? e.message : e)); })
