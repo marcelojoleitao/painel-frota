@@ -794,9 +794,9 @@ function abrirFicha(placa) {
       <button class="btn claro" onclick="copiar('${escAttr(v.placa)}')">Copiar placa</button>
       ${v.placaRes ? `<button class="btn claro" onclick="copiar('${escAttr(v.placaRes)}')">Copiar placa reservada</button>` : ''}
       <button class="btn claro" onclick="copiar('${escAttr(v.renavam)}')">Copiar Renavam</button>
+      ${cartoesTicketHtml(v)}
     </div>
     <div class="fotos">${fotos}</div>
-    ${cartoesTicketHtml(v)}
 
     ${secao('Identificação', grade([
       ['Marca/Modelo', v.modelo], ['Tipo', v.tipo], ['Categoria', v.categoria], ['Espécie', v.especie], ['Cor', v.cor], ['Combustível', v.comb],
@@ -859,8 +859,8 @@ function fecharFicha() {
 
 /**
  * Cartões Ticket da viatura (colunas "Cartão Abastecimento" e "Cartão Manutenção" da
- * ConsultaBD) em formato compacto: miniatura de cartão + número em blocos de 4.
- * Clique copia o número. Texto além do número (ex.: "(nova via … bloqueada)") vira nota.
+ * ConsultaBD) como dois botões na fileira do topo da ficha: miniatura de cartão +
+ * número em blocos de 4. Clique copia o número; observações ficam na dica (title).
  */
 function cartoesTicketHtml(v) {
   const um = (tipo, rotulo, bruto) => {
@@ -868,14 +868,12 @@ function cartoesTicketHtml(v) {
     const principal = (txt.match(/\d{12,19}/) || [])[0] || '';
     const grupos = n => n.replace(/(\d{4})(?=\d)/g, '$1 ');
     const nota = principal ? txt.replace(principal, '').trim().replace(/\d{12,19}/g, grupos) : '';
-    const mini = `<span class="ct-mini" aria-hidden="true"><span class="ct-chip"></span></span>`;
-    if (!principal) return `<div class="cartao-ticket ${tipo} vazio">${mini}<span class="ct-txt">
-        <span class="ct-tipo">${rotulo}</span><span class="ct-numero">${txt ? esc(txt) : 'não cadastrado'}</span></span></div>`;
-    return `<button type="button" class="cartao-ticket ${tipo}" onclick="copiar('${escAttr(principal)}')" title="${escAttr((nota ? nota + ' — ' : '') + 'clique para copiar o número')}">
-        ${mini}<span class="ct-txt"><span class="ct-tipo">${rotulo}</span><span class="ct-numero">${esc(grupos(principal))}</span>
-        ${nota ? `<span class="ct-nota">${esc(nota)}</span>` : ''}</span></button>`;
+    const mini = `<span class="ct-mini" aria-hidden="true"></span>`;
+    if (!principal) return `<span class="cartao-ticket ${tipo} vazio" title="Cartão ${rotulo.toLowerCase()}: ${escAttr(txt || 'não cadastrado')}">${mini}<b>${rotulo}</b> —</span>`;
+    return `<button type="button" class="cartao-ticket ${tipo}" onclick="copiar('${escAttr(principal)}')"
+        title="${escAttr('Cartão ' + rotulo.toLowerCase() + (nota ? ' ' + nota : '') + ' — clique para copiar')}">${mini}<b>${rotulo}</b><span class="ct-numero">${esc(grupos(principal))}</span>${nota ? '<span class="ct-alerta" aria-hidden="true">!</span>' : ''}</button>`;
   };
-  return `<div class="cartoes-ticket">${um('abast', 'Cartão abastecimento', v.cartaoAbast)}${um('manut', 'Cartão manutenção', v.cartaoManut)}</div>`;
+  return um('abast', 'Abast.', v.cartaoAbast) + um('manut', 'Manut.', v.cartaoManut);
 }
 
 function secao(titulo, corpo, tag) {
