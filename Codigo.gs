@@ -16,7 +16,7 @@
  */
 
 /** Versão deste arquivo — o painel compara com a versão da interface. */
-const CODIGO_VERSAO = '2.99.4';
+const CODIGO_VERSAO = '2.99.5';
 
 const CONFIG = {
   ID_BASE:        '1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8',
@@ -10346,7 +10346,9 @@ const CAMPOS = {
   fotoTR:       ['TR', 0],
   fotoLD:       ['LD', 0],
   analiseDesf:  ['Análise Desfazimento 05/2025', 0],
-  crvFisico:    ['CRV Físico', 0]
+  crvFisico:    ['CRV Físico', 0],
+  cartaoAbast:  ['Cartão Abastecimento', 0],
+  cartaoManut:  ['Cartão Manutenção', 0]
 };
 
 function _lerVeiculos_(ss) {
