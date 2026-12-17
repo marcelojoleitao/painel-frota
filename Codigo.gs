@@ -1283,6 +1283,10 @@ function _linhaDaPlaca_(aba, placa) {
    7 colunas: Data/Hora | Usuário | Ação | Placa | Resultado | Detalhe | Conta Google.
    "Conta Google" é a conta aberta no navegador (Session.getActiveUser), que pode
    diferir do e-mail digitado no login — é o que denuncia uso de login alheio. */
+const COLS_USU = ['E-mail', 'Nome', 'Lotação', 'Perfil', 'Situação', 'Senha', 'Sal', 'Link (hash)', 'Link Tipo', 'Link Expira',
+  'Convidado Em', 'Convidado Por', 'Último Acesso', 'Tentativas', 'Travado Até',
+  'Autenticador', 'Autenticador Ativo', 'Autenticador Último Passo'];   // colunas novas só no fim
+const PERFIS = ['Operador', 'Administrador'];
 const COLS_LOG = ['Data/Hora', 'Usuário', 'Ação', 'Placa', 'Resultado', 'Detalhe', 'Conta Google'];
 function _abaLog_(ss) {
   let aba = ss.getSheetByName(CONFIG.ABA_LOG);
