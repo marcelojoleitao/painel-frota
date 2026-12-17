@@ -12435,3 +12435,44 @@ function migraPRF_4_desvincular() {
     } catch (e) { Logger.log('Pasta ' + id + ': ' + e); }
   });
 }
+
+/**
+ * Grava na Gestão a aba "IDs": planilhas e pastas do painel, com ID antigo e novo
+ * (migração para a conta PRF em 17/12/2026). Rodar no editor; reescreve só essa aba.
+ */
+function registrarIdsNaGestao() {
+  const d = [
+    ['Item', 'Tipo', 'Dona (hoje)', 'ID antigo', 'ID atual', 'Link', 'Situação'],
+    ['Frota 16ª SPRF - Gestão (base do painel)', 'planilha', 'marcelo.leitao@prf.gov.br', '1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8', CONFIG.ID_BASE, '', 'Migrada em 17/12/2026 (antiga era do Gmail pessoal)'],
+    ['Frota 16ª SPRF - Glosa Abastecimento', 'planilha', 'marcelo.leitao@prf.gov.br', '1VRF3ulO6Z0c0WwyPCwN5dLGWjPiSuTEmEQ7eqXwEaNc', '1Qo7yntmvTx0B2YBSZ7H5893_7W2ZKI1-PJUu54ilEuc', '', 'Migrada em 17/12/2026 (antiga era do Gmail pessoal)'],
+    ['Frota 16ª SPRF - Análise Desfazimento', 'planilha', 'marcelo.leitao@prf.gov.br', '1KhqXE-U92sAzLEct-F_8PJUtN34yxZkYXVO0invLlnM', '1NJm9sxly6-LWfWE5KgcuNv4xRlQpCvHLMurZ6hZLYPM', '', 'Migrada em 17/12/2026 (antiga era do Gmail pessoal)'],
+    ['Inventário Viaturas', 'planilha', 'marcelo.leitao@prf.gov.br', '1_bJESdOs8rbmyzkKBJSSnpIi08pfecq7bVxqxp8N0Lw', '1nY_rKVknkXWXuAQzaR-Za2LLu-6jZxC4cgNtw_9WmLs', '', 'Migrada em 17/12/2026 (antiga era da BWS)'],
+    ['Frota 16ª SPRF - Pagamentos', 'planilha', 'marcelo.leitao@prf.gov.br', '', CONFIG.ID_TITULOS, '', 'Já era da PRF; fórmulas religadas'],
+    ['Multas 16ª SPRF-CE', 'planilha', 'marcelo.leitao@prf.gov.br', '', CONFIG.ID_MULTAS, '', 'Já era da PRF; fórmulas religadas'],
+    ['Frota 16ª SPRF - Aceites Automáticos de Manutenção', 'planilha', 'marcelo.leitao@prf.gov.br', '', CONFIG.ID_MANUT_ANTIGA, '', 'Já era da PRF; fórmulas religadas'],
+    ['Efetivo SPRF-CE (SGP / login)', 'planilha', 'davi.freitas@prf.gov.br', '', CONFIG.ID_LOGIN, '', 'Da PRF (outro dono)'],
+    ['Frota 16ª SPRF - ConsultaBD (espelho)', 'planilha', 'marcelo.leitao@prf.gov.br', '', '1Zns2FnPILf3DmzCiPIKe2NJnsEkKcIE_4sufzw4uwXU', '', 'Espelho só leitura (IMPORTRANGE da Gestão)'],
+    ['Frota 16ª SPRF - Documentos', 'pasta', 'marcelo.leitao@prf.gov.br', '', MIGRA_PRF.pastaDestino, '', 'Pasta-mãe de CRLVs, TOMBAMENTO e FOTOS'],
+    ['CRLVs', 'pasta', 'marcelo.leitao@prf.gov.br', '1RAs2cZEE4MzQJHKRiYKZFLefYrQcSAcC', CONFIG.PASTA_CRLV, '', 'Migrada; antiga (BWS) a apagar'],
+    ['TOMBAMENTO', 'pasta', 'marcelo.leitao@prf.gov.br', '10cmAYIa8qoHnPCSoQJtJa7rleynhk0Nw', CONFIG.PASTA_TOMBAMENTO, '', 'Migrada; antiga (BWS) a apagar'],
+    ['FOTOS', 'pasta', 'marcelo.leitao@prf.gov.br', '1RXE1xx0GPYZhtZAuWArmU9z7RVueOcUT', CONFIG.PASTA_FOTOS, '', 'Migrada; antigas na conta de serviço'],
+    ['OS (PDFs das ordens de serviço)', 'pasta', 'marcelo.leitao@prf.gov.br', '', CONFIG.PASTA_OS_PDF, '', 'Da PRF; link só leitura'],
+    ['Defesas / Docs do pagamento', 'pasta', 'marcelo.leitao@prf.gov.br', '', CONFIG.PASTA_DEFESAS, '', 'Da PRF'],
+    ['Modelos (multas e pagamento)', 'pasta', 'marcelo.leitao@prf.gov.br', '', CONFIG.PASTA_MODELOS_MULTAS, '', 'Da PRF'],
+    ['Notas fiscais', 'pasta', 'marcelo.leitao@prf.gov.br', '', CONFIG.PASTA_NOTAS_FISCAIS, '', 'Da PRF']
+  ];
+  for (let i = 1; i < d.length; i++) {
+    const id = d[i][4];
+    d[i][5] = d[i][1] === 'pasta' ? 'https://drive.google.com/drive/folders/' + id : 'https://docs.google.com/spreadsheets/d/' + id + '/edit';
+  }
+  const ss = SpreadsheetApp.openById(CONFIG.ID_BASE);
+  const aba = ss.getSheetByName('IDs') || ss.insertSheet('IDs');
+  aba.clear();
+  aba.getRange(1, 1, d.length, d[0].length).setValues(d);
+  aba.getRange(1, 1, 1, d[0].length).setFontWeight('bold').setBackground('#0B2C5C').setFontColor('#FFFFFF');
+  aba.setFrozenRows(1);
+  aba.getRange(2, 4, d.length - 1, 2).setFontFamily('Roboto Mono');
+  aba.getRange(d.length + 2, 1).setValue('Conta dos robôs (Editor nas planilhas e pastas que eles gravam): ' + MIGRA_PRF.contaPython + ' | Atualizado em ' + Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm'));
+  aba.autoResizeColumns(1, d[0].length);
+  Logger.log('Aba IDs gravada com ' + (d.length - 1) + ' itens.');
+}
