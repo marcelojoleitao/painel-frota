@@ -12269,3 +12269,51 @@ function migrarPastasDocumentos() {
   MIGRACAO_DOCS.origens.forEach(o => diga('Nova pasta ' + o.nova + ': ' + props.getProperty(o.chave)));
   return log.join('\n');
 }
+
+/* ============================================================
+   MIGRAÇÃO PARA A CONTA PRF — inventário (rodar no editor; não altera nada)
+   Para cada planilha/pasta usada pelo painel: dono, acesso geral, quem tem
+   acesso fora de prf.gov.br e, nas planilhas, as fórmulas IMPORTRANGE
+   (de onde puxam) nas primeiras 300 linhas de cada aba.
+   ============================================================ */
+function inventarioMigracaoPRF() {
+  const alvos = {
+    'Gestão (ID_BASE)': CONFIG.ID_BASE, 'Glosa Abastecimento (antiga)': CONFIG.ID_GLOSA_ANTIGA,
+    'Pagamentos (ID_TITULOS)': CONFIG.ID_TITULOS, 'Multas (ID_MULTAS)': CONFIG.ID_MULTAS,
+    'Aceites (ID_MANUT_ANTIGA)': CONFIG.ID_MANUT_ANTIGA, 'SGP (ID_LOGIN)': CONFIG.ID_LOGIN,
+    'ConsultaBD espelho': '1Zns2FnPILf3DmzCiPIKe2NJnsEkKcIE_4sufzw4uwXU',
+    'Pasta OS PDF': CONFIG.PASTA_OS_PDF, 'Pasta Defesas/Docs pagamento': CONFIG.PASTA_DEFESAS,
+    'Pasta Modelos': CONFIG.PASTA_MODELOS_MULTAS, 'Pasta Notas fiscais': CONFIG.PASTA_NOTAS_FISCAIS,
+    'Pasta FOTOS': CONFIG.PASTA_FOTOS, 'Pasta CRLVs': CONFIG.PASTA_CRLV, 'Pasta TOMBAMENTO': CONFIG.PASTA_TOMBAMENTO
+  };
+  const fora = e => !/@prf\.gov\.br$/i.test(String(e || ''));
+  Object.keys(alvos).forEach(nome => {
+    const id = alvos[nome]; if (!id) return;
+    let it, pasta = false;
+    try { it = DriveApp.getFileById(id); } catch (e) { try { it = DriveApp.getFolderById(id); pasta = true; } catch (e2) { Logger.log(nome + ': SEM ACESSO (' + id + ')'); return; } }
+    let dono = ''; try { dono = it.getOwner() ? it.getOwner().getEmail() : '(drive compartilhado)'; } catch (e) {}
+    let acesso = ''; try { acesso = it.getSharingAccess() + '/' + it.getSharingPermission(); } catch (e) {}
+    const ed = (() => { try { return it.getEditors().map(u => u.getEmail()); } catch (e) { return []; } })();
+    const lt = (() => { try { return it.getViewers().map(u => u.getEmail()); } catch (e) { return []; } })();
+    Logger.log('■ ' + nome + ' | ' + (pasta ? 'pasta' : 'arquivo') + ' ' + id + ' | dono: ' + dono + ' | acesso geral: ' + acesso +
+      ' | editores de fora: ' + (ed.filter(fora).join(', ') || '—') + ' | leitores de fora: ' + (lt.filter(fora).join(', ') || '—') +
+      ' | total editores ' + ed.length + ', leitores ' + lt.length);
+    if (pasta || it.getMimeType() !== MimeType.GOOGLE_SHEETS) return;
+    try {
+      const ss = SpreadsheetApp.openById(id);
+      const fontes = {};
+      ss.getSheets().forEach(aba => {
+        const nl = Math.min(Math.max(aba.getLastRow(), 1), 300), nc = Math.max(aba.getLastColumn(), 1);
+        let q = 0;
+        aba.getRange(1, 1, nl, nc).getFormulas().forEach(l => l.forEach(f => {
+          if (!/IMPORTRANGE/i.test(f)) return; q++;
+          const m = f.match(/IMPORTRANGE\s*\(\s*"([^"]+)"/i); const src = m ? (m[1].match(/[-\w]{25,}/) || [m[1]])[0] : '(referência de célula)';
+          (fontes[src] = fontes[src] || []).push(aba.getName());
+        }));
+      });
+      Object.keys(fontes).forEach(src => Logger.log('    IMPORTRANGE de ' + src + ' em: ' + Array.from(new Set(fontes[src])).join(', ')));
+      if (!Object.keys(fontes).length) Logger.log('    sem IMPORTRANGE nas primeiras 300 linhas');
+      Logger.log('    abas: ' + ss.getSheets().map(a => a.getName()).join(' | '));
+    } catch (e) { Logger.log('    não abri a planilha: ' + e); }
+  });
+}
