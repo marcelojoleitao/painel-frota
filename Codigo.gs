@@ -12317,3 +12317,121 @@ function inventarioMigracaoPRF() {
     } catch (e) { Logger.log('    não abri a planilha: ' + e); }
   });
 }
+
+/* ============================================================
+   MIGRAÇÃO PARA A CONTA PRF — execução (rodar no editor, na ordem)
+     migraPRF_1_copiar()      cópias na pasta "Frota 16ª SPRF - Documentos" (conta do painel);
+                              guarda os IDs novos nas propriedades do script
+     migraPRF_2_religar()     troca ID antigo → novo nas fórmulas (IMPORTRANGE etc.) das cópias
+                              e das planilhas da PRF que puxam delas, e libera o IMPORTRANGE
+     migraPRF_3_bloquearAntigas()  antigas: link fechado, saem BWS e conta Python, título "[ANTIGA]"
+     migraPRF_4_desvincular() arquivos da PRF: saem BWS e Gmail pessoal; pasta OS sem edição por link
+   Cada fase só registra no log o que fez; nenhuma apaga arquivo.
+   ============================================================ */
+const MIGRA_PRF = {
+  pastaDestino: '1o7RWgWwSIa_ssc5l6r25So4YGg2JvIFd',      // Frota 16ª SPRF - Documentos (conta do painel)
+  contaPython: 'python-453217@appspot.gserviceaccount.com',
+  contasFora: ['contato@bwsconstrucoes.com.br', 'marcelojoleitao@gmail.com'],
+  antigas: [
+    { chave: 'GESTAO', id: '1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8', nome: 'Frota 16ª SPRF - Gestão', python: true },
+    { chave: 'GLOSA', id: '1VRF3ulO6Z0c0WwyPCwN5dLGWjPiSuTEmEQ7eqXwEaNc', nome: 'Frota 16ª SPRF - Glosa Abastecimento', python: true },
+    { chave: 'DESFAZ', id: '1KhqXE-U92sAzLEct-F_8PJUtN34yxZkYXVO0invLlnM', nome: 'Frota 16ª SPRF - Análise Desfazimento', python: false },
+    { chave: 'INVENT', id: '1_bJESdOs8rbmyzkKBJSSnpIi08pfecq7bVxqxp8N0Lw', nome: 'Inventário Viaturas', python: false }
+  ],
+  // planilhas da PRF (já na conta) que puxam das antigas
+  daPRF: ['1qbyt1iCKP8dvZFDTmA3Zk-UHHdYYugDeO12WyJYGKYM', '12gJWTsSfj_TqIAFvlrqsLUpBf2qMlZ9xXmgodA2fVDc',
+          '1WpI_krrzyB65lfN6lYZHr9aD1-x0cSUg_g61xGgvNrk', '1Zns2FnPILf3DmzCiPIKe2NJnsEkKcIE_4sufzw4uwXU'],
+  pastasPRF: ['1epJ-keipHjLW8opRhWKbRZbQoBtWxLR4']   // pasta OS (estava "qualquer pessoa com o link pode EDITAR")
+};
+
+function _migraNovoId_(chave) { return PropertiesService.getScriptProperties().getProperty('MIGRA_NOVO_' + chave) || ''; }
+function migraPRF_mapa() {
+  const m = MIGRA_PRF.antigas.map(a => a.chave + ': ' + a.id + ' → ' + (_migraNovoId_(a.chave) || '(não copiada)'));
+  m.forEach(l => Logger.log(l)); return m;
+}
+
+function migraPRF_1_copiar() {
+  const pasta = DriveApp.getFolderById(MIGRA_PRF.pastaDestino);
+  const props = PropertiesService.getScriptProperties();
+  MIGRA_PRF.antigas.forEach(a => {
+    const ja = _migraNovoId_(a.chave);
+    if (ja) { Logger.log(a.chave + ': já copiada → ' + ja); return; }
+    try {
+      const copia = DriveApp.getFileById(a.id).makeCopy(a.nome, pasta);
+      try { copia.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE); } catch (e) {}
+      if (a.python) { try { copia.addEditor(MIGRA_PRF.contaPython); } catch (e) { Logger.log('  não deu Editor à conta Python: ' + e); } }
+      props.setProperty('MIGRA_NOVO_' + a.chave, copia.getId());
+      Logger.log(a.chave + ': ' + a.id + ' → ' + copia.getId() + ' (' + copia.getOwner().getEmail() + ')' + (a.python ? ' + Editor conta Python' : ''));
+    } catch (e) { Logger.log(a.chave + ': ERRO na cópia — ' + e); }
+  });
+}
+
+function _liberarImportrange_(destino, origem) {
+  const url = 'https://docs.google.com/spreadsheets/d/' + destino + '/externaldata/addimportrangepermissions?donorDocId=' + origem;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const r = UrlFetchApp.fetch(url, { method: 'post', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() } });
+      if (r.getResponseCode() === 200) return 'ok';
+      if (i === 2) return 'HTTP ' + r.getResponseCode();
+    } catch (e) { if (i === 2) return 'erro ' + e; }
+    Utilities.sleep(1500 * (i + 1));
+  }
+}
+
+function migraPRF_2_religar() {
+  const pares = MIGRA_PRF.antigas.map(a => [a.id, _migraNovoId_(a.chave)]).filter(p => p[1]);
+  if (pares.length !== MIGRA_PRF.antigas.length) throw new Error('Rode migraPRF_1_copiar antes: falta cópia de ' + MIGRA_PRF.antigas.filter(a => !_migraNovoId_(a.chave)).map(a => a.chave).join(', '));
+  const destinos = pares.map(p => p[1]).concat(MIGRA_PRF.daPRF);
+  destinos.forEach(idDest => {
+    let ss; try { ss = SpreadsheetApp.openById(idDest); } catch (e) { Logger.log(idDest + ': não abri — ' + e); return; }
+    let trocas = 0; const fontes = {};
+    ss.getSheets().forEach(aba => {
+      pares.forEach(p => {
+        try { const n = aba.createTextFinder(p[0]).matchFormulaText(true).replaceAllWith(p[1]); if (n) { trocas += n; fontes[p[1]] = true; } }
+        catch (e) { Logger.log('  ' + aba.getName() + ': ' + e); }
+      });
+    });
+    // libera o IMPORTRANGE do destino para cada fonte nova que ele passou a usar
+    const lib = Object.keys(fontes).map(f => f.substring(0, 6) + '…=' + _liberarImportrange_(idDest, f));
+    Logger.log(ss.getName() + ' (' + idDest + '): ' + trocas + ' fórmula(s) trocada(s)' + (lib.length ? ' | IMPORTRANGE: ' + lib.join(', ') : ''));
+  });
+  SpreadsheetApp.flush();
+}
+
+function migraPRF_3_bloquearAntigas() {
+  MIGRA_PRF.antigas.forEach(a => {
+    try {
+      const f = DriveApp.getFileById(a.id);
+      const feito = [];
+      try { f.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE); feito.push('link fechado'); } catch (e) { feito.push('link: ' + e.message); }
+      [MIGRA_PRF.contaPython, 'contato@bwsconstrucoes.com.br'].forEach(em => {
+        try { f.removeEditor(em); feito.push('saiu ' + em); } catch (e) { /* não era editor */ }
+      });
+      if (!/^\[ANTIGA\]/.test(f.getName())) { try { f.setName('[ANTIGA – não usar] ' + f.getName()); feito.push('renomeada'); } catch (e) { feito.push('nome: ' + e.message); } }
+      Logger.log(a.chave + ' (' + a.id + '): ' + feito.join('; '));
+    } catch (e) { Logger.log(a.chave + ': ERRO — ' + e); }
+  });
+}
+
+function migraPRF_4_desvincular() {
+  const ids = MIGRA_PRF.daPRF.concat(MIGRA_PRF.antigas.map(a => _migraNovoId_(a.chave)).filter(Boolean), [CONFIG.ID_LOGIN]);
+  ids.forEach(id => {
+    try {
+      const f = DriveApp.getFileById(id); const feito = [];
+      MIGRA_PRF.contasFora.forEach(em => {
+        try { f.removeEditor(em); feito.push('editor saiu: ' + em); } catch (e) {}
+        try { f.removeViewer(em); feito.push('leitor saiu: ' + em); } catch (e) {}
+      });
+      const restam = f.getEditors().concat(f.getViewers()).map(u => u.getEmail()).filter(e => !/@prf\.gov\.br$/i.test(e));
+      Logger.log(f.getName() + ': ' + (feito.join('; ') || 'nada a tirar') + ' | ainda de fora: ' + (restam.join(', ') || '—'));
+    } catch (e) { Logger.log(id + ': ' + e); }
+  });
+  MIGRA_PRF.pastasPRF.forEach(id => {
+    try {
+      const p = DriveApp.getFolderById(id); const feito = [];
+      MIGRA_PRF.contasFora.forEach(em => { try { p.removeEditor(em); feito.push('saiu ' + em); } catch (e) {} });
+      if (p.getSharingPermission() === DriveApp.Permission.EDIT) { p.setSharing(p.getSharingAccess(), DriveApp.Permission.VIEW); feito.push('link: só leitura'); }
+      Logger.log('Pasta ' + p.getName() + ': ' + (feito.join('; ') || 'nada a mudar'));
+    } catch (e) { Logger.log('Pasta ' + id + ': ' + e); }
+  });
+}
