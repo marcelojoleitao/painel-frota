@@ -16,7 +16,7 @@
  */
 
 /** Versão deste arquivo — o painel compara com a versão da interface. */
-const CODIGO_VERSAO = '2.99.6';
+const CODIGO_VERSAO = '2.100.0';
 
 const CONFIG = {
   ID_BASE:        '1q_S8LB9WqRTVBqN6by1Hlrp4gvaRHIYDA7aa3kC4MTQ',   // Frota 16ª SPRF - Gestão (conta PRF; antiga do Gmail: 1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8)
@@ -249,17 +249,24 @@ function login(email, matricula) {
 
   email = _limparEmail_(email);
   const u = usuarios.find(x => x.email === email);
-  if (!u) return { ok: false, erro: 'E-mail não encontrado na base SGP.' };
-  if (u.matricula !== matricula) return { ok: false, erro: 'Matrícula não confere com o e-mail informado.' };
+  if (!u) { _registrar_(email, 'Login recusado', '', 'RECUSADO', 'e-mail não encontrado na SGP'); return { ok: false, erro: 'E-mail não encontrado na base SGP.' }; }
+  if (u.matricula !== matricula) { _registrar_(email, 'Login recusado', '', 'RECUSADO', 'matrícula não confere'); return { ok: false, erro: 'Matrícula não confere com o e-mail informado.' }; }
 
   const token = Utilities.getUuid();
   const sessao = { email: email, nome: u.nome, lotacao: u.lotacao, admin: CONFIG.ADMINS.indexOf(email) >= 0, criadoEm: Date.now() };
   CacheService.getScriptCache().put('sessao_' + token, JSON.stringify(sessao), CONFIG.SESSAO_SEG);
+  const conta = _contaGoogle_();
+  _registrar_(email, 'Login', '', 'OK', (sessao.admin ? 'administrador' : 'consulta') + ' • ' + (u.lotacao || '') +
+    (conta && conta !== email ? ' • ATENÇÃO: conta Google aberta é outra (' + conta + ')' : ''));
   return { ok: true, token: token, usuario: { email: email, nome: u.nome, lotacao: u.lotacao, admin: sessao.admin } };
 }
 
 function sair(token) {
-  if (token) CacheService.getScriptCache().remove('sessao_' + token);
+  if (token) {
+    const s = _sessao_(token);
+    if (s) _registrar_(s.email, 'Saiu', '', 'OK', '');
+    CacheService.getScriptCache().remove('sessao_' + token);
+  }
   return { ok: true };
 }
 
@@ -302,6 +309,7 @@ function _limparEmail_(v) {
 function carregarDados(token, forcarAtualizacao) {
   const sessao = _sessao_(token);
   if (!sessao) return { expirado: true };
+  _registrar_(sessao.email, forcarAtualizacao ? 'Recarregou os dados' : 'Abriu o painel', '', 'OK', '');
 
   const chave = 'painel_frota_v2';
   let payload = (!forcarAtualizacao && CONFIG.CACHE_SEG > 0) ? _cacheLer_(chave) : null;
@@ -788,42 +796,74 @@ function _linhaDaPlaca_(aba, placa) {
   return { linha: pos < 0 ? -1 : pos + 2, idx: idx };
 }
 
-/* ---------------- Registro (LogAcoes) ---------------- */
+/* ---------------- Registro (LogAcoes) ----------------
+   7 colunas: Data/Hora | Usuário | Ação | Placa | Resultado | Detalhe | Conta Google.
+   "Conta Google" é a conta aberta no navegador (Session.getActiveUser), que pode
+   diferir do e-mail digitado no login — é o que denuncia uso de login alheio. */
+const COLS_LOG = ['Data/Hora', 'Usuário', 'Ação', 'Placa', 'Resultado', 'Detalhe', 'Conta Google'];
 function _abaLog_(ss) {
   let aba = ss.getSheetByName(CONFIG.ABA_LOG);
   if (!aba) {
     aba = ss.insertSheet(CONFIG.ABA_LOG);
-    aba.appendRow(['Data/Hora', 'Usuário', 'Ação', 'Placa', 'Resultado', 'Detalhe']);
+    aba.appendRow(COLS_LOG);
     aba.setFrozenRows(1);
+  } else if (!String(aba.getRange(1, 7).getValue() || '').trim()) {
+    aba.getRange(1, 7).setValue('Conta Google');      // coluna nova sempre no fim
   }
   return aba;
 }
+/** Conta Google aberta no navegador (Web App do domínio, executado como o dono). */
+function _contaGoogle_() {
+  try { return _limparEmail_(Session.getActiveUser().getEmail()); } catch (e) { return ''; }
+}
 function _logAcao_(ss, email, acao, placa, resultado, detalhe) {
   try {
-    _abaLog_(ss).appendRow([Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm:ss'), email, acao, placa, resultado, String(detalhe || '').substring(0, 900)]);
+    _abaLog_(ss || SpreadsheetApp.openById(CONFIG.ID_BASE)).appendRow([Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm:ss'),
+      String(email || ''), acao, String(placa || ''), resultado, String(detalhe || '').substring(0, 900), _contaGoogle_() || '(não identificada)']);
   } catch (e) { Logger.log('Log não gravado: ' + e); }
+}
+/** Atalho sem planilha aberta à mão; nunca interrompe o fluxo. */
+function _registrar_(email, acao, placa, resultado, detalhe) { _logAcao_(null, email, acao, placa, resultado, detalhe); }
+/** Recusa de ação de administrador: registra e devolve o erro de sempre. */
+function _negado_(sessao, funcao, msg) {
+  _registrar_(sessao && sessao.email, 'Ação de administrador negada', '', 'NEGADO', funcao + ' — ' + msg);
+  return { ok: false, erro: msg };
+}
+
+/** Registro feito pelo navegador: ficha aberta, CSV exportado, relatório aberto. */
+function registrarEvento(token, tipo, detalhe) {
+  const sessao = _sessao_(token);
+  if (!sessao) return { expirado: true };
+  const tipos = { ficha: 'Abriu ficha', csv: 'Exportou CSV', relatorio: 'Abriu relatório' };
+  if (!tipos[tipo]) return { ok: false, erro: 'Tipo de registro inválido.' };
+  const d = String(detalhe || '');
+  _registrar_(sessao.email, tipos[tipo], tipo === 'ficha' ? d.substring(0, 10).toUpperCase() : '', 'OK', tipo === 'ficha' ? '' : d.substring(0, 500));
+  return { ok: true };
 }
 
 function obterLogAcoes(token, quantidade) {
   const sessao = _sessao_(token);
   if (!sessao) return { expirado: true };
-  if (!sessao.admin) return { ok: false, erro: 'Somente administrador.' };
-  const aba = _abaLog_(SpreadsheetApp.openById(CONFIG.ID_BASE));
-  const n = Math.min(quantidade || 100, 500);
-  const total = aba.getLastRow();
-  if (total < 2) return { ok: true, linhas: [] };
-  const ini = Math.max(2, total - n + 1);
-  const linhas = aba.getRange(ini, 1, total - ini + 1, 6).getValues()
-    .map(l => ({ quando: _dataTxt_(l[0]), quem: String(l[1]), acao: String(l[2]), placa: String(l[3]), resultado: String(l[4]), detalhe: String(l[5]) }))
-    .reverse();
-  return { ok: true, linhas: linhas };
+  if (!sessao.admin) return _negado_(sessao, 'obterLogAcoes', 'Somente administrador.');
+  try {
+    const ss = SpreadsheetApp.openById(CONFIG.ID_BASE), aba = _abaLog_(ss);
+    const n = Math.min(quantidade || 2000, 5000);
+    const total = aba.getLastRow();
+    _logAcao_(ss, sessao.email, 'Consultou o registro', '', 'OK', 'últimas ' + n + ' linhas');
+    if (total < 2) return { ok: true, linhas: [], total: 0 };
+    const ini = Math.max(2, total - n + 1);
+    const linhas = aba.getRange(ini, 1, total - ini + 1, COLS_LOG.length).getValues()
+      .map(l => ({ quando: _dataTxt_(l[0]), quem: String(l[1]), acao: String(l[2]), placa: String(l[3]), resultado: String(l[4]), detalhe: String(l[5]), conta: String(l[6] || '') }))
+      .reverse();
+    return { ok: true, linhas: linhas, total: total - 1 };
+  } catch (e) { return { ok: false, erro: String(e.message || e) }; }
 }
 
 /* ---------------- AÇÕES (uma placa por chamada; o lote é orquestrado no navegador) ---------------- */
 function _prepararAcao_(token) {
   const sessao = _sessao_(token);
   if (!sessao) return { erroPadrao: { expirado: true } };
-  if (!sessao.admin) return { erroPadrao: { ok: false, erro: 'Somente o administrador executa ações.' } };
+  if (!sessao.admin) return { erroPadrao: _negado_(sessao, 'ação de administrador', 'Somente o administrador executa ações.') };
   return { sessao: sessao, ss: SpreadsheetApp.openById(CONFIG.ID_BASE) };
 }
 
@@ -2438,7 +2478,7 @@ function textoCrlvViatura(token, placa) {
 /** Grava, numa viatura, apenas os campos escolhidos na conferência do CRLV. */
 function gravarCamposCrlv(token, placa, campos) {
   const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
-  if (!p.sessao.admin) return { ok: false, erro: 'Apenas o administrador pode gravar.' };
+  if (!p.sessao.admin) return _negado_(p.sessao, 'gravarCamposCrlv', 'Apenas o administrador pode gravar.');
   const trava = LockService.getScriptLock();
   try { trava.waitLock(20000); } catch (e) { return { ok: false, erro: 'Planilha ocupada.' }; }
   try {
@@ -2469,7 +2509,7 @@ function gravarCamposCrlv(token, placa, campos) {
 /** Leitura do CRLV de uma viatura, chamada pelo painel. */
 function lerCrlvViatura(token, placa, aplicar) {
   const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
-  if (aplicar && !p.sessao.admin) return { ok: false, erro: 'Apenas o administrador pode preencher.' };
+  if (aplicar && !p.sessao.admin) return _negado_(p.sessao, 'lerCrlvViatura', 'Apenas o administrador pode preencher.');
   try {
     const aba = p.ss.getSheetByName(CONFIG.ABA_BASE);
     const alvo = _linhaDaPlaca_(aba, String(placa || '').trim().toUpperCase());
@@ -2537,7 +2577,7 @@ const CAMPOS_NUMERICOS_EDICAO = ['anoEx', 'anoFab', 'anoMod', 'odometro', 'qtdAb
 function salvarViatura(token, placa, alteracoes) {
   const sessao = _sessao_(token);
   if (!sessao) return { expirado: true };
-  if (!sessao.admin) return { ok: false, erro: 'Apenas o administrador pode editar.' };
+  if (!sessao.admin) return _negado_(sessao, 'salvarViatura', 'Apenas o administrador pode editar.');
   placa = String(placa || '').trim().toUpperCase();
   if (!placa) return { ok: false, erro: 'Placa não informada.' };
 
@@ -2552,7 +2592,7 @@ function salvarViatura(token, placa, alteracoes) {
     if (posicao < 0) return { ok: false, erro: 'Placa ' + placa + ' não encontrada na ConsultaBD.' };
     const linha = posicao + 2;
 
-    const gravados = [], recusados = [];
+    const gravados = [], recusados = [], mudancas = [];
     Object.keys(alteracoes || {}).forEach(campo => {
       const info = mapa.porCampo[campo];
       if (!info) { recusados.push(campo + ' (coluna não mapeada)'); return; }
@@ -2561,11 +2601,17 @@ function salvarViatura(token, placa, alteracoes) {
       let valor = alteracoes[campo];
       if (CAMPOS_NUMERICOS_EDICAO.indexOf(campo) >= 0) valor = (valor === '' || valor === null) ? '' : _num_(valor);
       else valor = valor === null || valor === undefined ? '' : String(valor);
-      aba.getRange(linha, info.col).setValue(valor);
+      const celula = aba.getRange(linha, info.col);
+      const antes = String(celula.getDisplayValue() || '');
+      celula.setValue(valor);
       gravados.push(info.nome);
+      mudancas.push(info.nome + ': ' + (antes || '(vazio)').substring(0, 60) + ' → ' + (String(valor) || '(vazio)').substring(0, 60));
     });
     SpreadsheetApp.flush();
-    if (gravados.length) { limparCache(); Logger.log('EDIÇÃO por ' + sessao.email + ' — ' + placa + ': ' + gravados.join(', ')); }
+    if (gravados.length) {
+      limparCache(); Logger.log('EDIÇÃO por ' + sessao.email + ' — ' + placa + ': ' + gravados.join(', '));
+      _registrar_(sessao.email, 'Editar viatura', placa, 'OK', mudancas.join(' | '));
+    }
     return { ok: true, gravados: gravados, recusados: recusados };
   } catch (e) {
     return { ok: false, erro: String(e.message || e) };
@@ -2576,7 +2622,7 @@ function salvarViatura(token, placa, alteracoes) {
 function criarViatura(token, dados) {
   const sessao = _sessao_(token);
   if (!sessao) return { expirado: true };
-  if (!sessao.admin) return { ok: false, erro: 'Apenas o administrador pode cadastrar.' };
+  if (!sessao.admin) return _negado_(sessao, 'criarViatura', 'Apenas o administrador pode cadastrar.');
   const placa = String((dados || {}).placa || '').trim().toUpperCase();
   if (!placa) return { ok: false, erro: 'Informe a placa.' };
   const faltando = CONFIG.EDICAO_OBRIGATORIOS.filter(c => c !== 'placa' && !String((dados || {})[c] || '').trim());
@@ -2615,6 +2661,7 @@ function criarViatura(token, dados) {
     SpreadsheetApp.flush();
     limparCache();
     Logger.log('CADASTRO por ' + sessao.email + ' — ' + placa + ' (linha ' + nova + '): ' + gravados.join(', '));
+    _registrar_(sessao.email, 'Cadastrar viatura', placa, 'OK', 'linha ' + nova + ' • ' + gravados.join(', '));
     return { ok: true, linha: nova, gravados: gravados, recusados: recusados };
   } catch (e) {
     return { ok: false, erro: String(e.message || e) };
@@ -2702,7 +2749,7 @@ function salvarFotoPorLink(token, placa, angulo, link) {
  * recebida), compartilha para leitura, grava o link na coluna do ângulo e registra.
  */
 function _gravarFotoViatura_(sessao, placa, angulo, origem, criarArquivo) {
-  if (!sessao.admin) return { ok: false, erro: 'Apenas o administrador pode enviar fotos.' };
+  if (!sessao.admin) return _negado_(sessao, '_gravarFotoViatura_', 'Apenas o administrador pode enviar fotos.');
   if (!CONFIG.PASTA_FOTOS) return { ok: false, erro: 'Defina CONFIG.PASTA_FOTOS (ID da pasta do Drive) para habilitar o envio.' };
   placa = String(placa || '').trim().toUpperCase();
   angulo = String(angulo || '').trim().toUpperCase();
@@ -7960,7 +8007,7 @@ function lerSinistros(token) {
 /** Cria ou edita um registro de sinistro. */
 function salvarSinistro(token, linha, dados) {
   const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
-  if (!p.sessao.admin) return { ok: false, erro: 'Apenas o administrador pode registrar sinistros.' };
+  if (!p.sessao.admin) return _negado_(p.sessao, 'salvarSinistro', 'Apenas o administrador pode registrar sinistros.');
   const trava = LockService.getScriptLock();
   try { trava.waitLock(20000); } catch (e) { return { ok: false, erro: 'Planilha ocupada.' }; }
   try {
@@ -8183,7 +8230,7 @@ function _basePreventiva_() {
 /** Cria ou atualiza a exceção de uma viatura. */
 function salvarExcecaoPreventiva(token, dados) {
   const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
-  if (!p.sessao.admin) return { ok: false, erro: 'Apenas o administrador pode definir exceções.' };
+  if (!p.sessao.admin) return _negado_(p.sessao, 'salvarExcecaoPreventiva', 'Apenas o administrador pode definir exceções.');
   try {
     const ss = SpreadsheetApp.openById(CONFIG.ID_BASE);
     let aba = ss.getSheetByName(PREVENTIVA.abaViatura);
@@ -9087,7 +9134,7 @@ function anotarDemanda(token, id, texto) {
 /** Remove uma demanda (só o administrador). */
 function excluirDemanda(token, id) {
   const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
-  if (!p.sessao.admin) return { ok: false, erro: 'Apenas o administrador pode excluir.' };
+  if (!p.sessao.admin) return _negado_(p.sessao, 'excluirDemanda', 'Apenas o administrador pode excluir.');
   try {
     const aba = _abaDemandas_();
     const linha = _linhaDemanda_(aba, id);
@@ -9201,7 +9248,7 @@ function salvarNota(token, id, dados) {
 /** Exclui uma anotação. */
 function excluirNota(token, id) {
   const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
-  if (!p.sessao.admin) return { ok: false, erro: 'Apenas o administrador pode excluir.' };
+  if (!p.sessao.admin) return _negado_(p.sessao, 'excluirNota', 'Apenas o administrador pode excluir.');
   try {
     const aba = _abaNotas_();
     const linha = _linhaNota_(aba, id);
@@ -10953,7 +11000,7 @@ function baixarDocumentoArquivo(token, id) {
     const linha = _linhaArquivo_(aba, id);
     if (linha < 0) return { ok: false, erro: 'Documento não encontrado.' };
     const d = _registroArquivo_(aba.getRange(linha, 1, 1, ARQUIVO_FROTA.cab.length).getValues()[0], linha);
-    if (d.restrito && !sessao.admin) return { ok: false, erro: 'Documento restrito.' };
+    if (d.restrito && !sessao.admin) return _negado_(sessao, 'documento restrito ' + (d.id || ''), 'Documento restrito.');
     if (!d.arquivoId) return { ok: false, erro: 'Este registro não tem arquivo anexado.' };
     const blob = DriveApp.getFileById(d.arquivoId).getBlob();
     return { ok: true, nome: d.nomeArquivo || blob.getName(), tipo: blob.getContentType(),

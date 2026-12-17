@@ -74,7 +74,7 @@ function val(id) { const e = el(id); return e ? e.value : ''; }
 function ouvir(id, ev, fn) { const e = el(id); if (e) e.addEventListener(ev, fn); }
 
 /* ---------- Estado ---------- */
-const VERSAO_PAINEL = '2.99.6';
+const VERSAO_PAINEL = '2.100.0';
 const CHAVE_FILTROS_OCULTOS = 'painelFrotaFiltrosOcultos';
 const CHAVE_TOKEN = 'painel_frota_token';
 const ESTADO = {
@@ -630,6 +630,7 @@ function exportarCsv() {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
   a.download = 'frota_16sprf_' + new Date().toISOString().slice(0, 10) + '.csv'; a.click();
   toast(ESTADO.filtrado.length + ' viaturas exportadas');
+  registrar('csv', 'Frota: ' + ESTADO.filtrado.length + ' viaturas, ' + cols.length + ' colunas');
 }
 
 /* ============================================================
@@ -727,6 +728,7 @@ function tabelaSimples(lista, cols, vazio, clicavel) {
    ============================================================ */
 function abrirFicha(placa) {
   const v = ESTADO.veiculos.find(x => x.placa === placa); if (!v) return;
+  if (ESTADO.fichaAberta !== placa) registrar('ficha', placa);
   ESTADO.fichaAberta = placa;                                // a ficha que está de fato na tela
   if (!ESTADO.demandas && !ESTADO._carregandoDemandas) {     // só uma vez por sessão
     ESTADO._carregandoDemandas = true;
@@ -2391,16 +2393,75 @@ function renderCompletude(c, lista) {
 }
 
 /* ---------------- Registro ---------------- */
+/** Registra no LogAcoes um evento do navegador (ficha, CSV, relatório). Nunca atrapalha a tela. */
+function registrar(tipo, detalhe) {
+  try { if (ESTADO.token) google.script.run.withFailureHandler(() => {}).registrarEvento(ESTADO.token, tipo, String(detalhe || '').substring(0, 500)); } catch (e) { /* silencioso */ }
+}
+function categoriaLog(l) {
+  const a = l.acao || '', r = (l.resultado || '').toUpperCase();
+  if (/NEGADO|RECUSADO/.test(r) || /negad|recusad|Manutenção|Migração|Correção/i.test(a)) return 'Segurança';
+  if (/^(Login|Saiu|Abriu o painel|Recarregou)/.test(a)) return 'Acesso';
+  if (/^(Abriu ficha|Exportou CSV|Abriu relatório|Consultou o registro|Relatório)/.test(a)) return 'Consultas e exportações';
+  if (/^(Importar|Atualizar título|Ajuste de competência)/.test(a)) return 'Importações';
+  if (/^(Editar viatura|Cadastrar viatura|Foto|Gravar pelo CRLV|Preencher pelo CRLV|Anexar|Arquivo)/.test(a)) return 'Cadastro da frota';
+  if (/(multa|defesa|CRLV|boleto)/i.test(a)) return 'Robôs e multas';
+  if (/(OS|demanda|anotação|título|documentos|sinistro|exceç)/i.test(a)) return 'Gestão (OS, demandas, títulos)';
+  return 'Outros';
+}
+const CATEGORIAS_LOG = ['Acesso', 'Consultas e exportações', 'Cadastro da frota', 'Gestão (OS, demandas, títulos)', 'Importações', 'Robôs e multas', 'Segurança', 'Outros'];
+const ALERTA_LOG = /NEGADO|RECUSADO|ERRO|FALHA/i;
+function normLog(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
+
 function renderRegistroAcoes(c) {
-  c.innerHTML = '<div class="cartao largo"><div class="vazio"><div class="spinner" style="border-color:#dfe4ee; border-top-color:var(--azul); margin-bottom:10px"></div>Lendo a aba LogAcoes…</div></div>';
+  c.innerHTML = '<div class="cartao largo"><div class="vazio"><div class="spinner" style="border-color:#dfe4ee; border-top-color:var(--azul); margin-bottom:10px"></div>Lendo o registro de ações…</div></div>';
   google.script.run.withSuccessHandler(r => {
     if (sessaoExpirou(r)) return;
     if (!r || !r.ok) { c.innerHTML = '<div class="cartao largo"><div class="vazio">' + esc((r && r.erro) || 'Falha ao ler o registro.') + '</div></div>'; return; }
-    c.innerHTML = `<div class="cartao largo"><div class="cartao-cab"><h3>Registro de ações</h3><small>${r.linhas.length} últimas • aba LogAcoes da planilha</small></div>
-      <div class="mini-tabela" style="max-height:600px"><table class="tabela-simples"><thead><tr><th>Quando</th><th>Quem</th><th>Ação</th><th>Placa</th><th>Resultado</th><th>Detalhe</th></tr></thead><tbody>
-      ${r.linhas.map(l => `<tr class="${l.placa ? 'linha' : ''}" data-placa="${escAttr(l.placa)}"><td style="white-space:nowrap; font-family:var(--fonte-dados)">${esc(l.quando)}</td><td>${esc(l.quem.split('@')[0])}</td><td>${esc(l.acao)}</td><td style="font-family:var(--fonte-dados)"><b>${esc(l.placa)}</b></td><td>${badgeStatusOS(l.resultado)}</td><td title="${escAttr(l.detalhe)}">${esc(l.detalhe.substring(0, 120))}</td></tr>`).join('') || '<tr><td colspan="6"><div class="vazio">Nenhuma ação registrada ainda</div></td></tr>'}</tbody></table></div></div>`;
-    c.querySelectorAll('tr.linha').forEach(t => t.addEventListener('click', () => t.dataset.placa && abrirFicha(t.dataset.placa)));
-  }).withFailureHandler(e => { c.innerHTML = '<div class="cartao largo"><div class="vazio">Erro: ' + esc(String(e && e.message ? e.message : e)) + '</div></div>'; }).obterLogAcoes(ESTADO.token, 150);
+    ESTADO.log = r.linhas.map(l => Object.assign(l, { cat: categoriaLog(l), alerta: ALERTA_LOG.test(l.resultado || ''),
+      contaDiverge: !!(l.conta && l.conta.indexOf('@') > 0 && l.quem && l.conta.toLowerCase() !== l.quem.toLowerCase()) }));
+    c.innerHTML = `<div class="cartao largo">
+      <div class="cartao-cab"><h3>Registro de ações</h3><small>${fmtInt(ESTADO.log.length)} mais recentes de ${fmtInt(r.total || ESTADO.log.length)} • só administrador • a própria consulta também fica registrada</small></div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px">
+        <input class="entrada" id="log-busca" placeholder="Buscar pessoa, ação, placa, detalhe…" style="max-width:300px">
+        <select class="entrada" id="log-cat" style="max-width:240px"><option value="">Todas as categorias</option>${CATEGORIAS_LOG.map(x => `<option>${esc(x)}</option>`).join('')}</select>
+        <select class="entrada" id="log-periodo" style="max-width:170px"><option value="">Todo o período</option><option value="1">Hoje</option><option value="7">Últimos 7 dias</option><option value="30">Últimos 30 dias</option></select>
+        <label style="font-size:13px; display:flex; gap:6px; align-items:center"><input type="checkbox" id="log-alertas"> só alertas (negado, recusado, erro, conta diferente)</label>
+        <span style="flex:1"></span><button class="btn claro" id="log-csv">Exportar CSV</button></div>
+      <div id="log-resumo" style="font-size:13px; color:var(--texto-suave, #5b6478); margin-bottom:6px"></div>
+      <div class="mini-tabela" style="max-height:66vh"><table class="tabela-simples"><thead><tr><th>Quando</th><th>Usuário</th><th>Categoria</th><th>Ação</th><th>Placa</th><th>Resultado</th><th>Detalhe</th><th>Conta Google</th></tr></thead><tbody id="log-corpo"></tbody></table></div></div>`;
+    ['log-busca', 'log-cat', 'log-periodo', 'log-alertas'].forEach(id => ouvir(id, id === 'log-busca' ? 'input' : 'change', filtrarLog));
+    ouvir('log-csv', 'click', () => {
+      const L = logFiltrado();
+      baixarCsv('registro_painel_frota_' + new Date().toISOString().substring(0, 10) + '.csv', ['Quando', 'Usuário', 'Categoria', 'Ação', 'Placa', 'Resultado', 'Detalhe', 'Conta Google'],
+        L.map(l => [l.quando, l.quem, l.cat, l.acao, l.placa, l.resultado, l.detalhe, l.conta]));
+    });
+    filtrarLog();
+  }).withFailureHandler(e => { c.innerHTML = '<div class="cartao largo"><div class="vazio">Erro: ' + esc(String(e && e.message ? e.message : e)) + '</div></div>'; }).obterLogAcoes(ESTADO.token, 3000);
+}
+
+function logFiltrado() {
+  const q = normLog(val('log-busca')), cat = val('log-cat'), dias = Number(val('log-periodo') || 0), so = el('log-alertas') && el('log-alertas').checked;
+  let limite = 0;
+  if (dias) { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (dias - 1)); limite = d.getTime(); }
+  const quando = s => { const m = String(s).match(/(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{2}):(\d{2}))?/); return m ? new Date(+m[3], +m[2] - 1, +m[1], +(m[4] || 0), +(m[5] || 0)).getTime() : 0; };
+  return (ESTADO.log || []).filter(l => (!cat || l.cat === cat) && (!so || l.alerta || l.contaDiverge) && (!limite || quando(l.quando) >= limite) &&
+    (!q || normLog([l.quem, l.acao, l.placa, l.resultado, l.detalhe, l.conta].join(' ')).indexOf(q) >= 0));
+}
+
+function filtrarLog() {
+  const L = logFiltrado(), MAX = 1500;
+  const nAlerta = L.filter(l => l.alerta || l.contaDiverge).length;
+  const pessoas = new Set(L.filter(l => l.acao === 'Login' && !l.alerta).map(l => l.quem)).size;
+  txt('log-resumo', fmtInt(L.length) + ' registro(s) no filtro • ' + fmtInt(nAlerta) + ' alerta(s) • ' + fmtInt(pessoas) + ' pessoa(s) entraram' + (L.length > MAX ? ' — mostrando ' + fmtInt(MAX) + ' (use os filtros ou exporte)' : ''));
+  const corpo = el('log-corpo'); if (!corpo) return;
+  corpo.innerHTML = L.slice(0, MAX).map(l => `<tr class="${l.placa ? 'linha' : ''}" data-placa="${escAttr(l.placa)}"${l.alerta || l.contaDiverge ? ' style="background:#FDF1F0"' : ''}>
+      <td style="white-space:nowrap; font-family:var(--fonte-dados)">${esc(l.quando)}</td><td>${esc(l.quem.split('@')[0])}</td><td>${esc(l.cat)}</td><td>${esc(l.acao)}</td>
+      <td style="font-family:var(--fonte-dados)"><b>${esc(l.placa)}</b></td>
+      <td style="white-space:nowrap">${l.alerta ? `<b style="color:var(--vermelho, #c0392b)">${esc(l.resultado)}</b>` : badgeStatusOS(l.resultado)}</td>
+      <td style="white-space:normal; min-width:220px" title="${escAttr(l.detalhe)}">${esc(l.detalhe.substring(0, 200))}</td>
+      <td>${l.contaDiverge ? `<b style="color:var(--vermelho, #c0392b)" title="Conta Google aberta no navegador é diferente do usuário que entrou">${esc(l.conta)}</b>` : esc(l.conta)}</td></tr>`).join('')
+    || '<tr><td colspan="8"><div class="vazio">Nenhum registro com esses filtros.</div></td></tr>';
+  corpo.querySelectorAll('tr.linha').forEach(t => t.addEventListener('click', () => t.dataset.placa && abrirFicha(t.dataset.placa)));
 }
 
 /* ---------------- ações individuais na ficha ---------------- */
@@ -5337,6 +5398,7 @@ function baixarCsv(nome, colunas, linhas) {
   const a = document.createElement('a');
   a.href = url; a.download = nome; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 30000);
+  registrar('csv', nome + ': ' + linhas.length + ' linha(s)');
   toast(linhas.length + ' linha(s) exportada(s).');
 }
 
