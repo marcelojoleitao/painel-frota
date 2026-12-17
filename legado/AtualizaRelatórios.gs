@@ -1,10 +1,10 @@
 /*************************************************
  * IMPORTADOR MODULAR — CONFIG
  *************************************************/
-const SS_FROTA    = '1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8'; // AbastBD, ManutBD
+const SS_FROTA    = '1q_S8LB9WqRTVBqN6by1Hlrp4gvaRHIYDA7aa3kC4MTQ'; // AbastBD, ManutBD
 const SS_TITULOS  = '1qbyt1iCKP8dvZFDTmA3Zk-UHHdYYugDeO12WyJYGKYM'; // Títulos Abast. / Títulos Manut.
 const SS_MANUT_DB = '1WpI_krrzyB65lfN6lYZHr9aD1-x0cSUg_g61xGgvNrk'; // DetalhamentoDB, AceitesDB
-const SS_ANP      = '1VRF3ulO6Z0c0WwyPCwN5dLGWjPiSuTEmEQ7eqXwEaNc'; // Histórico ANP
+const SS_ANP      = '1Qo7yntmvTx0B2YBSZ7H5893_7W2ZKI1-PJUu54ilEuc'; // Histórico ANP
 
 const SHEET_ABAST = 'AbastBD';
 const SHEET_MANUT = 'ManutBD';

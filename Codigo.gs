@@ -16,10 +16,10 @@
  */
 
 /** Versão deste arquivo — o painel compara com a versão da interface. */
-const CODIGO_VERSAO = '2.99.5';
+const CODIGO_VERSAO = '2.99.6';
 
 const CONFIG = {
-  ID_BASE:        '1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8',
+  ID_BASE:        '1q_S8LB9WqRTVBqN6by1Hlrp4gvaRHIYDA7aa3kC4MTQ',   // Frota 16ª SPRF - Gestão (conta PRF; antiga do Gmail: 1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8)
   ABA_BASE:       'ConsultaBD',
   ABA_GESTORES:   'Gestores',
   ABA_ABAST:      'AbastBD',
@@ -118,7 +118,7 @@ const CONFIG = {
   // Glosa de preços: tudo passa a viver na planilha-mãe (abas criadas pela migração)
   ABA_ANP:          'HistoricoANP',
   ABA_RESUMO_GLOSA: 'ResumoGlosa',
-  ID_GLOSA_ANTIGA:  '1VRF3ulO6Z0c0WwyPCwN5dLGWjPiSuTEmEQ7eqXwEaNc',   // só para a migração inicial
+  ID_GLOSA_ANTIGA:  '1Qo7yntmvTx0B2YBSZ7H5893_7W2ZKI1-PJUu54ilEuc',   // Glosa Abastecimento (conta PRF; antiga: 1VRF3ulO6Z0c0WwyPCwN5dLGWjPiSuTEmEQ7eqXwEaNc)   // só para a migração inicial
   // Brasão no cabeçalho dos relatórios: ID de uma imagem no Drive (vazio = emblema desenhado)
   LOGO_DRIVE_ID:    '',
   // Pasta onde os relatórios em PDF são salvos (vazio = raiz do Drive)

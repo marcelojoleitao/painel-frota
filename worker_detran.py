@@ -44,7 +44,7 @@ ARQUIVO_CREDENCIAL = "credenciais.json"
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets",
           "https://www.googleapis.com/auth/drive"]
 
-ID_PLANILHA = "1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8"
+ID_PLANILHA = "1q_S8LB9WqRTVBqN6by1Hlrp4gvaRHIYDA7aa3kC4MTQ"
 ABA_BASE = "ConsultaBD"
 ABA_FILA = "FilaAcoes"
 ABA_LOG = "LogAcoes"

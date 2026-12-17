@@ -53,7 +53,7 @@ function atualizarPlacasEmTodasAbas(inputTexto) {
     '1KhqXE-U92sAzLEct-F_8PJUtN34yxZkYXVO0invLlnM': [ // Analise Desfazimento
       { aba: 'Frota', coluna: 'A' },
     ],
-    '1w2K4UNAmMY_2WCTlyNdmj-b7AEgvBiW0wxW_1PPa6a8': [ // Gestão
+    '1q_S8LB9WqRTVBqN6by1Hlrp4gvaRHIYDA7aa3kC4MTQ': [ // Gestão
       { aba: 'ConsultaBD', coluna: 'A' },
       { aba: 'AbastBD', coluna: 'F' },
       { aba: 'ManutBD', coluna: 'F' },
