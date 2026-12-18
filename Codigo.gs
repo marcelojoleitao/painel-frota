@@ -13055,3 +13055,99 @@ function registrarIdsNaGestao() {
   aba.autoResizeColumns(1, d[0].length);
   Logger.log('Aba IDs gravada com ' + (d.length - 1) + ' itens.');
 }
+
+/* ============================================================
+   REVISÃO DOS TERMOS DE TOMBAMENTO (levantamento — só leitura)
+   Lê de novo todos os termos linkados na ConsultaBD e grava o que
+   encontrou na aba RevisaoTombamento. NÃO altera a ConsultaBD.
+   Roda em lotes de ~4,5 min: execute revisarTombamentos() até a
+   mensagem "concluído". Para recomeçar do zero: revisarTombamentosDoZero().
+   ============================================================ */
+const REV_TOMB = { aba: 'RevisaoTombamento', chave: 'REV_TOMB_POS', limiteMs: 270000,
+  cab: ['Placa', 'Link Tombamento', 'Placa no termo', 'Placa confere', 'Tombamento no termo', 'Tombamento na planilha (AZ)',
+        'Tombamento confere', 'Unidade Resp.', 'Localidade', 'Termo/Nota Atual', 'Sigla sugerida', 'Regra usada',
+        'Unidade SIPAC atual (AC)', 'Erro', 'Lido em'] };
+
+/** Código entre parênteses da Unidade Resp. → sigla (quando a Localidade não traz a sigla). */
+const SIGLA_POR_CODIGO_UNIDADE = {
+  '10.16.36.01': 'DEL01', '10.16.36.02': 'DEL02', '10.16.36.03': 'DEL03', '10.16.36.04': 'DEL04', '10.16.36.05': 'DEL05',
+  '10.16.36.08': 'SAD', '10.16.36.08.03': 'NULOG', '10.16.36.08.03.01': 'BENS P/ BAIXA',
+  '10.16.36.09': 'CORREG', '10.16.36.09.01': 'NICAI',
+  '10.16.36.11': 'SGP', '10.16.36.11.01': 'NUAP',
+  '10.16.36.12': 'SEINT', '10.16.36.13': 'SEOP', '10.16.36.13.01': 'NOE',
+  '10.16.36.14': 'SUPEX', '10.16.36.14.06': 'NEC', '10.16.36.15': 'SETIC'
+};
+
+/** Sigla resumida da unidade a partir do termo. Devolve { sigla, regra }. */
+function _siglaTombamento_(unidadeResp, localidade) {
+  const n = s => _removerAcentos_(String(s || '')).toUpperCase().replace(/\s+/g, ' ').trim();
+  const loc = n(localidade), un = n(unidadeResp);
+  if (/PARA BAIXA|RECOLH|\bREC-CE\b/.test(loc) || /RECOLHIMENTO DE BENS PARA BAIXA/.test(un)) return { sigla: 'BENS P/ BAIXA', regra: 'baixa' };
+  if (/TRANSF-CE|TRANSFERENCIAS EXTERNAS/.test(loc)) return { sigla: 'TRANSF', regra: 'transferência externa — VERIFICAR' };
+  const ignorar = ['SPRF', 'SRPRF', '16ASRPRF', 'UG', 'CE'];
+  const re = /\b([A-Z]{2,6}\d{0,2})\s*[\/-]\s*CE\b/g;
+  let m;
+  while ((m = re.exec(loc)) !== null) if (ignorar.indexOf(m[1]) < 0) return { sigla: m[1], regra: 'sigla na Localidade' };
+  const cod = (un.match(/\((\d+(?:\.\d+)+)\)/) || [])[1];
+  if (cod && SIGLA_POR_CODIGO_UNIDADE[cod]) return { sigla: SIGLA_POR_CODIGO_UNIDADE[cod], regra: 'código da Unidade Resp. (' + cod + ')' };
+  const del = un.match(/CE\/(DEL\d{2})/);
+  if (del) return { sigla: del[1], regra: 'nome da Unidade Resp.' };
+  return { sigla: '', regra: 'SEM REGRA — VERIFICAR' + (cod ? ' (código ' + cod + ')' : '') };
+}
+
+function revisarTombamentosDoZero() {
+  _soDono_('revisarTombamentosDoZero');
+  _PROPS_.deleteProperty(REV_TOMB.chave);
+  const ss = _base_(), aba = ss.getSheetByName(REV_TOMB.aba);
+  if (aba) aba.clear();
+  return revisarTombamentos();
+}
+
+function revisarTombamentos() {
+  _soDono_('revisarTombamentos');
+  const t0 = Date.now(), ss = _base_();
+  const base = ss.getSheetByName(CONFIG.ABA_BASE);
+  const v = base.getDataRange().getValues();
+  const idx = _mapearCampos_(v[0].map(c => String(c || '').trim()));
+  if (idx.linkTomb === undefined) throw new Error('Coluna "Link Tombamento" não encontrada.');
+  let aba = ss.getSheetByName(REV_TOMB.aba);
+  if (!aba) aba = ss.insertSheet(REV_TOMB.aba);
+  if (aba.getLastRow() === 0) { aba.appendRow(REV_TOMB.cab); aba.setFrozenRows(1); aba.getRange(1, 1, 1, REV_TOMB.cab.length).setFontWeight('bold'); }
+
+  let pos = Number(_PROPS_.getProperty(REV_TOMB.chave) || 1), feitos = 0;
+  const lote = [];
+  const gravar = () => { if (lote.length) { aba.getRange(aba.getLastRow() + 1, 1, lote.length, REV_TOMB.cab.length).setValues(lote); lote.length = 0; } };
+  for (; pos < v.length; pos++) {
+    if (Date.now() - t0 > REV_TOMB.limiteMs) break;
+    const l = v[pos], placa = _txt_(l[idx.placa]).toUpperCase();
+    if (!placa) continue;
+    const link = _txt_(l[idx.linkTomb]);
+    const tombPlan = idx.tombamento !== undefined ? _txt_(l[idx.tombamento]).replace(/\D/g, '') : '';
+    const acAtual = idx.unidade !== undefined ? _txt_(l[idx.unidade]) : '';
+    const agora = Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm:ss');
+    const id = (link.match(/\/d\/([a-zA-Z0-9_-]{10,})/) || link.match(/[?&]id=([a-zA-Z0-9_-]{10,})/) || [])[1];
+    if (!id) { lote.push([placa, link, '', '', '', tombPlan, '', '', '', '', '', '', acAtual, link ? 'link sem ID do Drive' : 'SEM TERMO', agora]); continue; }
+    try {
+      const t = _lerTermoTombamento_(_pdfTexto_(DriveApp.getFileById(id).getBlob().getBytes()));
+      const s = _siglaTombamento_(t.unidade, t.localidade);
+      const placaOk = !t.placa ? 'sem placa no termo' : (_variacoesPlaca_(placa).concat(
+        idx.placaMerc !== undefined ? _variacoesPlaca_(l[idx.placaMerc]) : [],
+        idx.placaRes !== undefined ? _variacoesPlaca_(l[idx.placaRes]) : []).indexOf(t.placa) >= 0 ? 'SIM' : 'NÃO');
+      const tombOk = !t.tombamento ? 'sem tombamento no termo' : (!tombPlan ? 'planilha vazia' : (tombPlan === t.tombamento ? 'SIM' : 'NÃO'));
+      lote.push([placa, link, t.placa, placaOk, t.tombamento, tombPlan, tombOk, t.unidade, t.localidade, t.termoAtual, s.sigla, s.regra, acAtual, '', agora]);
+    } catch (e) {
+      lote.push([placa, link, '', '', '', tombPlan, '', '', '', '', '', '', acAtual, 'Erro na leitura: ' + (e.message || e), agora]);
+    }
+    feitos++;
+    if (lote.length >= 10) gravar();
+  }
+  gravar();
+  aba.getRange(2, 5, Math.max(aba.getLastRow() - 1, 1), 2).setNumberFormat('@');
+  if (pos >= v.length) {
+    _PROPS_.deleteProperty(REV_TOMB.chave);
+    Logger.log('Revisão concluída: ' + (aba.getLastRow() - 1) + ' viatura(s) na aba ' + REV_TOMB.aba + '.');
+  } else {
+    _PROPS_.setProperty(REV_TOMB.chave, String(pos));
+    Logger.log('Lote gravado (' + feitos + ' termo(s) lidos). Parou na linha ' + (pos + 1) + ' de ' + v.length + ' — rode revisarTombamentos() de novo.');
+  }
+}
