@@ -1604,6 +1604,9 @@ function _abaHistoricoUnidade_(ss) {
 function _gravarCamposTermo_(aba, linha, cab, idx, novos, placa, origem, email, hist) {
   const nCols = cab.length;
   const atual = aba.getRange(linha, 1, 1, nCols).getValues()[0], formulas = aba.getRange(linha, 1, 1, nCols).getFormulas()[0];
+  // Coluna montada por ARRAYFORMULA no cabeçalho (ex.: AZ): a célula parece valor, mas gravar quebraria a fórmula.
+  const formCab = aba.getRange(1, 1, 1, nCols).getFormulas()[0];
+  formCab.forEach((f, c) => { if (f && !formulas[c]) formulas[c] = 'ARRAYFORMULA no cabeçalho'; });
   const agora = Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm:ss'), feitas = [];
   Object.keys(novos).forEach(campo => {
     const c = idx[campo]; if (c === undefined) return;
@@ -13313,4 +13316,58 @@ function _revisaoTombamento_(aplicar) {
   Logger.log('Não aplicadas (' + resumo.puladas.length + '): ' + resumo.puladas.join(', '));
   if (gest) Logger.log('Gestores: ' + gest);
   return resumo;
+}
+
+
+/**
+ * Reparo de 18/12/2026: a AC era um ARRAYFORMULA no cabeçalho (AC1) e a revisão gravou valores
+ * por cima, quebrando a fórmula. A AC passa a ser VALOR vindo do termo (método novo):
+ *  1) AC1 = "Unidade SIPAC" (a fórmula antiga fica registrada no HistoricoUnidade);
+ *  2) AC vazia → "AC nova" da RevisaoTombamento; sem termo → valor da BU (mesma fórmula antiga);
+ *  3) histórico: "Valor anterior" da AC volta a ser o da revisão (coluna "Unidade SIPAC atual (AC)")
+ *     e as linhas sem mudança real saem.
+ */
+function repararAcTombamento() {
+  _soDono_('repararAcTombamento');
+  const ss = _base_(), aba = ss.getSheetByName(CONFIG.ABA_BASE), rev = ss.getSheetByName(REV_TOMB.aba);
+  const cab = aba.getRange(1, 1, 1, aba.getLastColumn()).getValues()[0].map(c => String(c || '').trim());
+  const iAC = 28;                                   // AC
+  const iBU = cab.lastIndexOf('Unidade SIPAC');     // BU (cópia da fórmula antiga)
+  const f1 = aba.getRange(1, iAC + 1).getFormula();
+  const agora = Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm:ss'), email = _contaGoogle_();
+  const h = _abaHistoricoUnidade_(ss);
+  if (f1) h.appendRow([agora, '(cabeçalho)', 'Unidade SIPAC (AC1)', f1, 'Unidade SIPAC (valor; AC passa a vir do termo)', 'Reparo da AC', email]);
+  aba.getRange(1, iAC + 1).setValue('Unidade SIPAC');
+  SpreadsheetApp.flush();
+
+  const rv = rev.getDataRange().getValues(), rh = rv[0].map(c => String(c || '').trim());
+  const rPl = rh.indexOf('Placa'), rAnt = rh.indexOf('Unidade SIPAC atual (AC)'), rNova = rh.indexOf('AC nova');
+  const antes = {}, nova = {};
+  for (let r = 1; r < rv.length; r++) { const p = _txt_(rv[r][rPl]).toUpperCase(); if (!p) continue; antes[p] = _txt_(rv[r][rAnt]); nova[p] = _txt_(rv[r][rNova]); }
+
+  const v = aba.getRange(1, 1, aba.getLastRow(), Math.max(iAC, iBU) + 1).getValues();
+  const col = aba.getRange(2, iAC + 1, v.length - 1, 1).getValues();
+  let preenchidas = 0;
+  for (let r = 1; r < v.length; r++) {
+    const p = _txt_(v[r][0]).toUpperCase(); if (!p) continue;
+    if (!_txt_(col[r - 1][0])) { col[r - 1][0] = nova[p] || antes[p] || (iBU > iAC ? _txt_(v[r][iBU]) : ''); if (col[r - 1][0]) preenchidas++; }
+  }
+  aba.getRange(2, iAC + 1, col.length, 1).setValues(col);
+
+  const hv = h.getDataRange().getValues(), manter = [hv[0]];
+  let corrigidas = 0, removidas = 0;
+  for (let r = 1; r < hv.length; r++) {
+    const l = hv[r];
+    if (l[2] === 'Unidade SIPAC' && l[5] === 'Revisão dos termos de tombamento') {
+      const p = String(l[1]).toUpperCase();
+      if (antes[p] !== undefined && antes[p] !== l[3]) { l[3] = antes[p]; corrigidas++; }
+      if (String(l[3]).trim() === String(l[4]).trim()) { removidas++; continue; }
+    }
+    manter.push(l);
+  }
+  h.clearContents();
+  h.getRange(1, 1, manter.length, manter[0].length).setValues(manter);
+  SpreadsheetApp.flush(); limparCache();
+  _registrar_(email, 'Reparo da AC (Unidade SIPAC)', '', 'OK', 'AC1 virou texto; ' + preenchidas + ' célula(s) preenchidas; histórico: ' + corrigidas + ' corrigida(s), ' + removidas + ' sem mudança removida(s)');
+  Logger.log('AC1 era fórmula: ' + (f1 ? 'sim' : 'não') + ' | AC preenchidas: ' + preenchidas + ' | histórico corrigido: ' + corrigidas + ', removido: ' + removidas + ' | BU na coluna ' + (iBU + 1));
 }
