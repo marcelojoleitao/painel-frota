@@ -13152,7 +13152,9 @@ function _unidadeSipacDoTermo_(unidadeResp, localidade) {
   const tr = loc.match(/TRANSF-([A-Z]{2})\b/) || (/TRANSFERENCIAS EXTERNAS/.test(loc) ? [0, ufUn] : null);
   if (tr) return monta('TRANSF', tr[1], 'transferência externa');
   const ignorar = ['SPRF', 'SRPRF', '16ASRPRF', 'UG'];
-  const re = /\b([A-Z]{2,6}\d{0,2})\s*[\/-]\s*([A-Z]{2}|SEDE)\b/g;
+  const inv = loc.match(/\b([A-Z]{2})\/(DEL\d{2})\b/);          // "CE/DEL04 - SEDE DELEGACIA…"
+  if (inv) return monta(inv[2], inv[1], 'sigla na Localidade');
+  const re = /\b([A-Z]{2,6}\d{0,2})[\/-]([A-Z]{2}|SEDE)\b/g;      // "DEL01/CE", "GMP-CE" (sem espaço)
   let m;
   while ((m = re.exec(loc)) !== null) if (ignorar.indexOf(m[1]) < 0 && m[1] !== m[2]) return monta(m[1], m[2], 'sigla na Localidade');
   const cod = (un.match(/\((\d+(?:\.\d+)+)\)/) || [])[1];
