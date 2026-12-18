@@ -78,7 +78,7 @@ function val(id) { const e = el(id); return e ? e.value : ''; }
 function ouvir(id, ev, fn) { const e = el(id); if (e) e.addEventListener(ev, fn); }
 
 /* ---------- Estado ---------- */
-const VERSAO_PAINEL = '2.101.0';
+const VERSAO_PAINEL = '2.102.0';
 const CHAVE_FILTROS_OCULTOS = 'painelFrotaFiltrosOcultos';
 const CHAVE_TOKEN = 'painel_frota_token';
 const ESTADO = {
@@ -813,7 +813,7 @@ function abrirFicha(placa) {
 
     ${secao('Patrimônio e SIPAC', grade([
       ['Unidade SIPAC', v.unidade], ['Uso SIPAC', v.uso], ['Status SIPAC', v.status], ['Tombamento', v.tombamento, 'mono'],
-      ['Unidade de tombamento', v.unidTomb, '', true], ['Nº CRV', v.crv, 'mono'], ['Código de segurança CRV', v.codCrv, 'mono'], ['CRV físico', v.crvFisico],
+      ['Unidade de tombamento', v.unidTomb, '', true], ['Unidade Resp. (termo)', v.unidResp, '', true], ['Localidade (termo)', v.localidade, '', true], ['Nº CRV', v.crv, 'mono'], ['Código de segurança CRV', v.codCrv, 'mono'], ['CRV físico', v.crvFisico],
       ['Placa reservada', v.placaRes, 'mono'], ['Frequência de uso', v.freq]]))}
 
     ${secao('Licenciamento e restrições', grade([
@@ -844,7 +844,6 @@ function abrirFicha(placa) {
       (v.obs ? `<div class="dado largo" style="margin-top:8px"><div class="k">Observações DETRAN</div><div class="v">${esc(v.obs)}</div></div>` : ''),
       (ESTADO.admin && v.emDesf === 'Sim') ? '<span class="badge manutencao">Em desfazimento</span>' : '') : ''}
 
-    ${(v.statusInv || v.obsInv) ? secao('Inventário', grade([['Status inventário', v.statusInv], ['Observações', v.obsInv, '', true]])) : ''}
 
     ${ESTADO.admin ? secaoAcoesFicha(v) : ''}
     ${secao('Ordens de serviço', osHtml, (osPendentes.length ? `<span class="badge manutencao">${osPendentes.length} em andamento</span> ` : '') + (pdfsV.length ? `<span class="badge neutro">${pdfsV.length} PDF</span>` : ''))}
@@ -2005,12 +2004,12 @@ function cartaoTabelaTitulos(titulo, lista, tipo) {
    ============================================================ */
 const GRUPOS_EDICAO = [
   ['Identificação', ['placa', 'placaMerc', 'placaRes', 'modelo', 'tipo', 'categoria', 'especie', 'cor', 'comb', 'anoFab', 'anoMod', 'chassi', 'motor', 'renavam', 'municipio', 'nacionalidade', 'blind', 'carac', 'fipe']],
-  ['Patrimônio e SIPAC', ['unidade', 'uso', 'status', 'tombamento', 'unidTomb', 'crv', 'codCrv', 'crvFisico', 'cnpj', 'prop', 'freq']],
+  ['Patrimônio e SIPAC', ['unidade', 'uso', 'status', 'tombamento', 'unidTomb', 'unidResp', 'localidade', 'crv', 'codCrv', 'crvFisico', 'cnpj', 'prop', 'freq']],
   ['Documentos (links)', ['linkTomb', 'linkCrlv']],
-  ['Gestão', ['sugDesf', 'desf', 'statusInv', 'obsInv', 'obsCessao']]
+  ['Gestão', ['sugDesf', 'desf', 'obsCessao']]
 ];
-const CAMPOS_SUGESTAO = ['unidade', 'uso', 'status', 'tipo', 'categoria', 'especie', 'cor', 'comb', 'blind', 'carac', 'prop', 'freq', 'sugDesf', 'unidTomb', 'crvFisico', 'nacionalidade', 'statusInv'];
-const CAMPOS_LONGOS = ['obsInv', 'obsCessao', 'desf', 'linkTomb', 'linkCrlv', 'modelo'];
+const CAMPOS_SUGESTAO = ['unidade', 'uso', 'status', 'tipo', 'categoria', 'especie', 'cor', 'comb', 'blind', 'carac', 'prop', 'freq', 'sugDesf', 'unidTomb', 'crvFisico', 'nacionalidade'];
+const CAMPOS_LONGOS = ['unidResp', 'localidade', 'obsCessao', 'desf', 'linkTomb', 'linkCrlv', 'modelo'];
 const OBRIGATORIOS_PADRAO = ['placa', 'modelo', 'tipo', 'categoria', 'especie', 'cor', 'comb', 'anoFab', 'anoMod', 'chassi', 'renavam', 'blind', 'carac'];
 function camposObrigatorios() { return ESTADO.dados.edicaoObrigatorios || OBRIGATORIOS_PADRAO; }
 
@@ -3686,7 +3685,7 @@ function salvarAlteracoesOS() {
 /* ---------------- Documentos da viatura (CRLV e termo) ---------------- */
 const DOCS_VIATURA = [
   { tipo: 'crlv', campo: 'linkCrlv', rotulo: 'CRLV', dica: 'Documento do veículo. O painel lê o PDF, confere a placa e grava o Ano Exercício.' },
-  { tipo: 'tombamento', campo: 'linkTomb', rotulo: 'Termo de tombamento', dica: 'Histórico do bem do SIPAC (PDF). O painel confere a placa, lê o tombamento e a unidade responsável e atualiza a ConsultaBD e a LeitorTombamento.' }
+  { tipo: 'tombamento', campo: 'linkTomb', rotulo: 'Termo de tombamento', dica: 'Histórico do bem do SIPAC (PDF). O painel confere a placa, lê tombamento, Unidade Resp. e Localidade e atualiza a ConsultaBD (AC, AF, AG, AZ, BC) e a LeitorTombamento.' }
 ];
 
 function secaoDocumentosEdicao(v, porCampo) {

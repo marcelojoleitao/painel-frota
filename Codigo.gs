@@ -16,7 +16,7 @@
  */
 
 /** Versão deste arquivo — o painel compara com a versão da interface. */
-const CODIGO_VERSAO = '2.101.0';
+const CODIGO_VERSAO = '2.102.0';
 
 const _PROPS_ = PropertiesService.getScriptProperties();
 
@@ -93,7 +93,7 @@ const CONFIG = {
   // porque um script as preenche. O painel passa a ser mais um desses scripts,
   // então só elas ficam liberadas apesar da cor. Todo o resto segue a regra
   // normal: fórmula ou cor = bloqueado.
-  EDICAO_EXCECOES: ['fotoFD', 'fotoLE', 'fotoTR', 'fotoLD', 'linkCrlv', 'linkTomb', 'unidTomb'],
+  EDICAO_EXCECOES: ['fotoFD', 'fotoLE', 'fotoTR', 'fotoLD', 'linkCrlv', 'linkTomb', 'unidTomb', 'unidade', 'tombamento', 'unidResp', 'localidade'],
 
   // Fotos das viaturas — Frota 16ª SPRF - Documentos/FOTOS (conta do painel; antiga: 1RXE1xx0GPYZhtZAuWArmU9z7RVueOcUT)
   PASTA_FOTOS: '1Kw1aeRUjAwqlcHRdZKX-3ixBJQpIpR-x',
@@ -1577,44 +1577,88 @@ function _lerTermoTombamento_(texto) {
 }
 
 /**
- * Atualizações do termo de tombamento — o que o leitor SIPAC (Streamlit) faz:
- *  • ConsultaBD "Unidade Tombamento" = "Unidade Resp. - Tombamento";
- *  • "Tombamento" preenchido se estiver vazio; divergência só é avisada;
- *  • aba LeitorTombamento: uma linha por placa (atualiza ou acrescenta).
+ * O que o termo de tombamento define na ConsultaBD (v2.102.0):
+ *  AC Unidade SIPAC (sigla, ver _unidadeSipacDoTermo_; exceção por placa na aba Unidade),
+ *  AF Unidade Resp., AG Localidade, AZ Tombamento, BC Unidade Tombamento ("Unidade Resp. - tombamento").
+ */
+function _camposDoTermo_(termo, excecao) {
+  const s = _unidadeSipacDoTermo_(termo.unidade, termo.localidade);
+  return {
+    valores: { unidade: excecao || s.ac, unidResp: termo.unidade || '', localidade: termo.localidade || '',
+      tombamento: termo.tombamento || '', unidTomb: [termo.unidade, termo.tombamento].filter(x => x).join(' - ') },
+    regra: excecao ? 'exceção da aba Unidade' : s.regra, conferir: !excecao && s.conferir
+  };
+}
+
+/** Aba de histórico: guarda o valor anterior de cada célula trocada a partir do termo. */
+function _abaHistoricoUnidade_(ss) {
+  let a = ss.getSheetByName('HistoricoUnidade');
+  if (!a) { a = ss.insertSheet('HistoricoUnidade'); a.appendRow(['Data/Hora', 'Placa', 'Coluna', 'Valor anterior', 'Valor novo', 'Origem', 'Usuário']); a.setFrozenRows(1); }
+  return a;
+}
+
+/**
+ * Grava na linha da placa os campos vindos do termo (só o que mudou; nunca em célula com fórmula).
+ * Devolve [{campo, coluna, antes, depois}] e acrescenta o histórico em `hist`.
+ */
+function _gravarCamposTermo_(aba, linha, cab, idx, novos, placa, origem, email, hist) {
+  const nCols = cab.length;
+  const atual = aba.getRange(linha, 1, 1, nCols).getValues()[0], formulas = aba.getRange(linha, 1, 1, nCols).getFormulas()[0];
+  const agora = Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm:ss'), feitas = [];
+  Object.keys(novos).forEach(campo => {
+    const c = idx[campo]; if (c === undefined) return;
+    const antes = String(atual[c] === null ? '' : atual[c]).trim(), depois = String(novos[campo] || '').trim();
+    if (!depois || antes === depois) return;
+    if (campo === 'tombamento' && antes.replace(/\D/g, '') === depois) return;
+    if (formulas[c]) { feitas.push({ campo: campo, coluna: cab[c], antes: antes, depois: depois, pulada: 'fórmula' }); return; }
+    aba.getRange(linha, c + 1).setValue(depois);
+    feitas.push({ campo: campo, coluna: cab[c], antes: antes, depois: depois });
+    hist.push([agora, placa, cab[c], antes, depois, origem, email || '']);
+  });
+  return feitas;
+}
+
+/** Cabeçalhos AF/AG passam a "Unidade Resp." / "Localidade" (colunas eram do inventário, vazias). */
+function _ajustarCabecalhosTermo_(aba) {
+  const cab = aba.getRange(1, 1, 1, aba.getLastColumn()).getValues()[0].map(c => String(c || '').trim());
+  const troca = { 'Status Inventário': 'Unidade Resp.', 'Observações Inventário': 'Localidade' };
+  cab.forEach((h, i) => { if (troca[h] && cab.indexOf(troca[h]) < 0) aba.getRange(1, i + 1).setValue(troca[h]); });
+}
+
+/**
+ * Ao anexar o termo pela ficha: grava AC/AF/AG/AZ/BC, guarda o histórico e atualiza a LeitorTombamento.
  * Devolve o texto que vai para o detalhe do aviso.
  */
-function _aplicarTermoTombamento_(ss, aba, mapa, alvo, placa, termo, link) {
+function _aplicarTermoTombamento_(ss, aba, mapa, alvo, placa, termo, link, email) {
   if (!termo) return '';
   let txt = '';
-  const linhaV = aba.getRange(alvo.linha, 1, 1, aba.getLastColumn()).getValues()[0];
-  const valor = k => alvo.idx[k] !== undefined ? String(linhaV[alvo.idx[k]] || '').trim() : '';
-
-  const unidTomb = [termo.unidade, termo.tombamento].filter(x => x).join(' - ');
-  const infoU = mapa.porCampo.unidTomb;
-  if (unidTomb && infoU) {
-    if (infoU.editavel) {
-      aba.getRange(alvo.linha, infoU.col).setValue(unidTomb);
-      txt += ' • unidade: ' + termo.unidade;
-    } else txt += ' • coluna Unidade Tombamento bloqueada (' + infoU.motivo + ')';
-  }
-
-  const tombAtual = valor('tombamento').replace(/\D/g, '');
-  if (termo.tombamento) {
-    const infoT = mapa.porCampo.tombamento;
-    if (!tombAtual && infoT && infoT.editavel) { aba.getRange(alvo.linha, infoT.col).setValue(termo.tombamento); txt += ' • tombamento ' + termo.tombamento + ' gravado'; }
-    else if (tombAtual && tombAtual !== termo.tombamento) txt += ' • ATENÇÃO: a planilha tem o tombamento ' + tombAtual + ' e o termo traz ' + termo.tombamento;
-    else txt += ' • tombamento ' + termo.tombamento + ' confere';
-  }
+  _ajustarCabecalhosTermo_(aba);
+  const cab = aba.getRange(1, 1, 1, aba.getLastColumn()).getValues()[0].map(c => String(c || '').trim());
+  const idx = _mapearCampos_(cab);
+  const linhaV = aba.getRange(alvo.linha, 1, 1, cab.length).getValues()[0];
+  const valor = k => idx[k] !== undefined ? String(linhaV[idx[k]] || '').trim() : '';
+  const tombAntes = valor('tombamento').replace(/\D/g, '');
+  const exc = _excecoesUnidade_(ss)[placa] || '';
+  const cp = _camposDoTermo_(termo, exc), hist = [];
+  const feitas = _gravarCamposTermo_(aba, alvo.linha, cab, idx, cp.valores, placa, 'Termo anexado na ficha', email, hist);
+  if (hist.length) { const h = _abaHistoricoUnidade_(ss); h.getRange(h.getLastRow() + 1, 1, hist.length, hist[0].length).setValues(hist); }
+  if (cp.valores.unidade) txt += ' • unidade ' + cp.valores.unidade + (cp.conferir ? ' (CONFERIR)' : '');
+  else txt += ' • ATENÇÃO: não consegui definir a sigla da unidade (' + cp.regra + ')';
+  if (termo.tombamento && tombAntes && tombAntes !== termo.tombamento) txt += ' • ATENÇÃO: tombamento trocado de ' + tombAntes + ' para ' + termo.tombamento;
+  else if (termo.tombamento) txt += ' • tombamento ' + termo.tombamento;
+  const mudou = feitas.filter(f => !f.pulada).map(f => f.coluna);
+  if (mudou.length) txt += ' • atualizado: ' + mudou.join(', ');
+  feitas.filter(f => f.pulada).forEach(f => { txt += ' • ' + f.coluna + ' tem fórmula, não gravei'; });
   if (termo.estado) txt += ' • ' + termo.estado;
 
   try {
-    const cab = ['Placa', 'Tombamento', 'Unidade', 'Status', 'Data Consulta', 'Link PDF', 'Placa Utilizada',
+    const cabL = ['Placa', 'Tombamento', 'Unidade', 'Status', 'Data Consulta', 'Link PDF', 'Placa Utilizada',
                  'Marca/Modelo', 'Observações', 'Unidade SIPAC', 'Status SIPAC'];
     let aL = ss.getSheetByName('LeitorTombamento');
-    if (!aL) { aL = ss.insertSheet('LeitorTombamento'); aL.getRange(1, 1, 1, cab.length).setValues([cab]); }
-    const linha = [placa, tombAtual || termo.tombamento, termo.unidade, 'OK',
+    if (!aL) { aL = ss.insertSheet('LeitorTombamento'); aL.getRange(1, 1, 1, cabL.length).setValues([cabL]); }
+    const linha = [placa, termo.tombamento || tombAntes, termo.unidade, 'OK',
       Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm:ss'), link, termo.placa || placa,
-      valor('modelo'), valor('obs'), valor('unidade'), valor('status')];
+      valor('modelo'), valor('obs'), cp.valores.unidade || valor('unidade'), valor('status')];
     const n = aL.getLastRow();
     let destino = -1;
     if (n > 1) {
@@ -1623,7 +1667,7 @@ function _aplicarTermoTombamento_(ss, aba, mapa, alvo, placa, termo, link) {
       for (let i = 0; i < placas.length; i++) if (alvoP.indexOf(String(placas[i][0] || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase()) >= 0) { destino = i + 2; break; }
     }
     if (destino < 0) destino = Math.max(n + 1, 2);
-    aL.getRange(destino, 1, 1, cab.length).setValues([linha]);
+    aL.getRange(destino, 1, 1, cabL.length).setValues([linha]);
   } catch (e) { txt += ' • LeitorTombamento não atualizada (' + (e.message || e) + ')'; }
   return txt;
 }
@@ -1692,7 +1736,7 @@ function anexarDocumento(token, placa, tipo, base64, nomeArquivo) {
 
     let detalhe = doc.rotulo + ' anexado' + (nomeArquivo ? ' (' + nomeArquivo + ')' : '');
     if (tipo === 'tombamento') {
-      detalhe += avisoLeitura + _aplicarTermoTombamento_(p.ss, aba, mapa, alvo, placa, termo, link);
+      detalhe += avisoLeitura + _aplicarTermoTombamento_(p.ss, aba, mapa, alvo, placa, termo, link, p.sessao.email);
       // como o leitor SIPAC: o PDF anterior sai do Drive quando o link muda
       const idAnt = (linkAnterior.match(/\/d\/([a-zA-Z0-9_-]{10,})/) || [])[1];
       if (idAnt && idAnt !== arq.getId()) { try { DriveApp.getFileById(idAnt).setTrashed(true); } catch (e) {} }
@@ -10886,8 +10930,8 @@ const CAMPOS = {
   unidade:      ['Unidade SIPAC', 0],
   uso:          ['Uso SIPAC', 0],
   status:       ['Status SIPAC', 0],
-  statusInv:    ['Status Inventário', 0],
-  obsInv:       ['Observações Inventário', 0],
+  unidResp:     ['Unidade Resp.', 0],      // do termo de tombamento (antiga "Status Inventário")
+  localidade:   ['Localidade', 0],         // do termo de tombamento (antiga "Observações Inventário")
   placaMerc:    ['Placa Mercosul', 0],
   qtdAbast:     ['Qtd de Abastecimentos', 0],
   odometro:     ['Odômetro', 0],
@@ -13068,31 +13112,70 @@ const REV_TOMB = { aba: 'RevisaoTombamento', chave: 'REV_TOMB_POS', limiteMs: 27
         'Tombamento confere', 'Unidade Resp.', 'Localidade', 'Termo/Nota Atual', 'Sigla sugerida', 'Regra usada',
         'Unidade SIPAC atual (AC)', 'Erro', 'Lido em'] };
 
-/** Código entre parênteses da Unidade Resp. → sigla (quando a Localidade não traz a sigla). */
+/* ---------- Unidade SIPAC (coluna AC) a partir do termo de tombamento ----------
+   Formato: SIGLA-UF, com a unidade-mãe quando houver (ex.: DEL01-CE, SEOP/NOE-CE,
+   SGP/NUAP-CE, BENS P/BAIXA-CE, TRANSF-CE, SEOP-AM, SMP-SEDE). Ordem das regras:
+   1. exceção por placa na aba "Unidade" (Placa | Unidade);
+   2. Localidade de baixa (PARA BAIXA, REC-CE, RECOLHE) → BENS P/BAIXA;
+   3. Localidade TRANSF-UF / Transferências externas → TRANSF;
+   4. sigla escrita na Localidade (DEL01/CE, GMP-CE, NOE/CE…);
+   5. código da Unidade Resp. (tabela abaixo) e, por fim, o nome da Unidade Resp. */
 const SIGLA_POR_CODIGO_UNIDADE = {
   '10.16.36.01': 'DEL01', '10.16.36.02': 'DEL02', '10.16.36.03': 'DEL03', '10.16.36.04': 'DEL04', '10.16.36.05': 'DEL05',
-  '10.16.36.08': 'SAD', '10.16.36.08.03': 'NULOG', '10.16.36.08.03.01': 'BENS P/ BAIXA',
+  '10.16.36.08': 'SAD', '10.16.36.08.03': 'NULOG', '10.16.36.08.03.01': 'BENS P/BAIXA',
   '10.16.36.09': 'CORREG', '10.16.36.09.01': 'NICAI',
   '10.16.36.11': 'SGP', '10.16.36.11.01': 'NUAP',
   '10.16.36.12': 'SEINT', '10.16.36.13': 'SEOP', '10.16.36.13.01': 'NOE',
   '10.16.36.14': 'SUPEX', '10.16.36.14.06': 'NEC', '10.16.36.15': 'SETIC'
 };
+/** Nome da unidade (sem a UF) → sigla, para termos de outras UFs ou da Sede. */
+const SIGLA_POR_NOME_UNIDADE = {
+  'NUCLEO DE LOGISTICA': 'NULOG', 'SECAO DE OPERACOES': 'SEOP', 'SECAO DE ADMINISTRACAO': 'SAD', 'SECAO DE INTELIGENCIA': 'SEINT',
+  'SECAO DE GESTAO DE PESSOAS': 'SGP', 'SECAO DE CORREGEDORIA': 'CORREG', 'SUPERINTENDENCIA-EXECUTIVA': 'SUPEX',
+  'SECAO DE TECNOLOGIA DA INFORMACAO E COMUNICACAO': 'SETIC', 'NUCLEO DE COMANDO DE OPERACOES ESPECIAIS': 'NOE',
+  'SERVICO DE MOTOCICLISMO POLICIAL': 'SMP'
+};
+/** Sigla → sigla da unidade-mãe (só no CE). SOPE é tratada como NOE (decisão de 18/12/2026). */
+const SIGLA_EQUIVALENTE = { SOPE: 'NOE', COE: 'NOE', CR: 'CORREG' };
+const UNIDADE_MAE = { NOE: 'SEOP', GMP: 'SEOP', GOC: 'SEOP', NICAI: 'CORREG', NUAP: 'SGP', NEC: 'SGP' };
 
-/** Sigla resumida da unidade a partir do termo. Devolve { sigla, regra }. */
-function _siglaTombamento_(unidadeResp, localidade) {
-  const n = s => _removerAcentos_(String(s || '')).toUpperCase().replace(/\s+/g, ' ').trim();
+function _unidadeSipacDoTermo_(unidadeResp, localidade) {
+  const n = x => _removerAcentos_(String(x || '')).toUpperCase().replace(/\s+/g, ' ').trim();
   const loc = n(localidade), un = n(unidadeResp);
-  if (/PARA BAIXA|RECOLH|\bREC-CE\b/.test(loc) || /RECOLHIMENTO DE BENS PARA BAIXA/.test(un)) return { sigla: 'BENS P/ BAIXA', regra: 'baixa' };
-  if (/TRANSF-CE|TRANSFERENCIAS EXTERNAS/.test(loc)) return { sigla: 'TRANSF', regra: 'transferência externa — VERIFICAR' };
-  const ignorar = ['SPRF', 'SRPRF', '16ASRPRF', 'UG', 'CE'];
-  const re = /\b([A-Z]{2,6}\d{0,2})\s*[\/-]\s*CE\b/g;
+  const ufUn = (un.match(/\/([A-Z]{2}|SEDE)\s*\(/) || [])[1] || 'CE';
+  const monta = (sigla, uf, regra) => {
+    sigla = SIGLA_EQUIVALENTE[sigla] || sigla;
+    const mae = uf === 'CE' ? UNIDADE_MAE[sigla] : '';
+    return { ac: (mae ? mae + '/' : '') + sigla + '-' + uf, regra: regra, conferir: uf !== 'CE' || sigla === 'TRANSF' };
+  };
+  if (/PARA BAIXA|RECOLH|\bREC-[A-Z]{2}\b/.test(loc) || /RECOLHIMENTO DE BENS PARA BAIXA/.test(un)) return monta('BENS P/BAIXA', ufUn, 'baixa');
+  const tr = loc.match(/TRANSF-([A-Z]{2})\b/) || (/TRANSFERENCIAS EXTERNAS/.test(loc) ? [0, ufUn] : null);
+  if (tr) return monta('TRANSF', tr[1], 'transferência externa');
+  const ignorar = ['SPRF', 'SRPRF', '16ASRPRF', 'UG'];
+  const re = /\b([A-Z]{2,6}\d{0,2})\s*[\/-]\s*([A-Z]{2}|SEDE)\b/g;
   let m;
-  while ((m = re.exec(loc)) !== null) if (ignorar.indexOf(m[1]) < 0) return { sigla: m[1], regra: 'sigla na Localidade' };
+  while ((m = re.exec(loc)) !== null) if (ignorar.indexOf(m[1]) < 0 && m[1] !== m[2]) return monta(m[1], m[2], 'sigla na Localidade');
   const cod = (un.match(/\((\d+(?:\.\d+)+)\)/) || [])[1];
-  if (cod && SIGLA_POR_CODIGO_UNIDADE[cod]) return { sigla: SIGLA_POR_CODIGO_UNIDADE[cod], regra: 'código da Unidade Resp. (' + cod + ')' };
-  const del = un.match(/CE\/(DEL\d{2})/);
-  if (del) return { sigla: del[1], regra: 'nome da Unidade Resp.' };
-  return { sigla: '', regra: 'SEM REGRA — VERIFICAR' + (cod ? ' (código ' + cod + ')' : '') };
+  if (cod && SIGLA_POR_CODIGO_UNIDADE[cod]) return monta(SIGLA_POR_CODIGO_UNIDADE[cod], 'CE', 'código da Unidade Resp. (' + cod + ')');
+  const del = un.match(/(?:^|\s)([A-Z]{2})\/(DEL\d{2})/);
+  if (del) return monta(del[2], del[1], 'nome da Unidade Resp.');
+  const nome = un.replace(/\s*\(.*$/, '').replace(/\/([A-Z]{2}|SEDE)$/, '').trim();
+  if (SIGLA_POR_NOME_UNIDADE[nome]) return monta(SIGLA_POR_NOME_UNIDADE[nome], ufUn, 'nome da Unidade Resp.');
+  return { ac: '', regra: 'SEM REGRA — VERIFICAR' + (cod ? ' (código ' + cod + ')' : ''), conferir: true };
+}
+
+/** Exceções por placa da aba "Unidade" (cabeçalho Placa | Unidade). */
+function _excecoesUnidade_(ss) {
+  const aba = ss.getSheetByName('Unidade'), mapa = {};
+  if (!aba) return mapa;
+  const v = aba.getDataRange().getValues();
+  let h = v.findIndex(l => String(l[0]).trim().toUpperCase() === 'PLACA');
+  if (h < 0) return mapa;
+  for (let r = h + 1; r < v.length; r++) {
+    const p = String(v[r][0] || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase(), u = String(v[r][1] || '').trim();
+    if (p && u) mapa[p] = u;
+  }
+  return mapa;
 }
 
 function revisarTombamentosDoZero() {
@@ -13129,7 +13212,7 @@ function revisarTombamentos() {
     if (!id) { lote.push([placa, link, '', '', '', tombPlan, '', '', '', '', '', '', acAtual, link ? 'link sem ID do Drive' : 'SEM TERMO', agora]); continue; }
     try {
       const t = _lerTermoTombamento_(_pdfTexto_(DriveApp.getFileById(id).getBlob().getBytes()));
-      const s = _siglaTombamento_(t.unidade, t.localidade);
+      const s = _unidadeSipacDoTermo_(t.unidade, t.localidade); s.sigla = s.ac;
       const placaOk = !t.placa ? 'sem placa no termo' : (_variacoesPlaca_(placa).concat(
         idx.placaMerc !== undefined ? _variacoesPlaca_(l[idx.placaMerc]) : [],
         idx.placaRes !== undefined ? _variacoesPlaca_(l[idx.placaRes]) : []).indexOf(t.placa) >= 0 ? 'SIM' : 'NÃO');
@@ -13150,4 +13233,82 @@ function revisarTombamentos() {
     _PROPS_.setProperty(REV_TOMB.chave, String(pos));
     Logger.log('Lote gravado (' + feitos + ' termo(s) lidos). Parou na linha ' + (pos + 1) + ' de ' + v.length + ' — rode revisarTombamentos() de novo.');
   }
+}
+
+/**
+ * Aplica na ConsultaBD o que a revisão leu dos termos (aba RevisaoTombamento), sem reler os PDFs.
+ * simularRevisaoTombamento(): só preenche, na própria RevisaoTombamento, as colunas "AC nova",
+ *   "Regra AC", "Conferir" e "Mudanças" — nada muda na ConsultaBD.
+ * aplicarRevisaoTombamento(): grava AC/AF/AG/AZ/BC (só o que mudou, nunca sobre fórmula),
+ *   guarda o valor anterior na aba HistoricoUnidade e ajusta a aba Gestores (SEOP/COE-CE → SEOP/NOE-CE, CR-CE → CORREG-CE).
+ * Só entram as linhas em que a placa do termo confere (ou o termo não traz placa) e não houve erro de leitura.
+ */
+function simularRevisaoTombamento() { _soDono_('simularRevisaoTombamento'); return _revisaoTombamento_(false); }
+function aplicarRevisaoTombamento() { _soDono_('aplicarRevisaoTombamento'); return _revisaoTombamento_(true); }
+
+function _revisaoTombamento_(aplicar) {
+  const ss = _base_(), aba = ss.getSheetByName(CONFIG.ABA_BASE), rev = ss.getSheetByName(REV_TOMB.aba);
+  if (!rev || rev.getLastRow() < 2) throw new Error('Rode antes revisarTombamentosDoZero() — a aba ' + REV_TOMB.aba + ' está vazia.');
+  if (aplicar) _ajustarCabecalhosTermo_(aba);
+  const cab = aba.getRange(1, 1, 1, aba.getLastColumn()).getValues()[0].map(c => String(c || '').trim());
+  const idx = _mapearCampos_(cab);
+  ['unidade', 'tombamento', 'unidTomb'].concat(aplicar ? ['unidResp', 'localidade'] : []).forEach(k => {
+    if (idx[k] === undefined) throw new Error('Coluna do campo "' + k + '" não encontrada na ConsultaBD.');
+  });
+  const base = aba.getDataRange().getValues(), linhaDe = {};
+  for (let r = 1; r < base.length; r++) { const p = _txt_(base[r][idx.placa]).toUpperCase(); if (p && !linhaDe[p]) linhaDe[p] = r + 1; }
+  const exc = _excecoesUnidade_(ss);
+
+  const rv = rev.getDataRange().getValues(), h = rv[0].map(c => String(c || '').trim());
+  const col = n => { const i = h.indexOf(n); if (i < 0) throw new Error('Coluna "' + n + '" não encontrada na ' + REV_TOMB.aba + '.'); return i; };
+  const cPl = col('Placa'), cConf = col('Placa confere'), cTomb = col('Tombamento no termo'), cUn = col('Unidade Resp.'), cLoc = col('Localidade'), cErr = col('Erro');
+  const extras = ['AC nova', 'Regra AC', 'Conferir', 'Mudanças'];
+  let cIni = h.indexOf('AC nova');
+  if (cIni < 0) { cIni = h.length; rev.getRange(1, cIni + 1, 1, extras.length).setValues([extras]).setFontWeight('bold'); }
+
+  const saida = [], hist = [], resumo = { linhas: 0, mudaram: 0, celulas: 0, conferir: [], puladas: [] };
+  const email = _contaGoogle_();
+  for (let r = 1; r < rv.length; r++) {
+    const placa = _txt_(rv[r][cPl]).toUpperCase();
+    const ok = ['SIM', 'sem placa no termo'].indexOf(_txt_(rv[r][cConf])) >= 0 && !_txt_(rv[r][cErr]);
+    if (!placa || !ok || !linhaDe[placa]) { saida.push(['', '', '', !placa ? '' : (!linhaDe[placa] ? 'placa não está na ConsultaBD' : 'não aplicada (placa/erro)')]); if (placa) resumo.puladas.push(placa); continue; }
+    resumo.linhas++;
+    const termo = { unidade: _txt_(rv[r][cUn]), localidade: _txt_(rv[r][cLoc]), tombamento: _txt_(rv[r][cTomb]).replace(/\D/g, '') };
+    const cp = _camposDoTermo_(termo, exc[placa] || '');
+    if (cp.conferir || !cp.valores.unidade) resumo.conferir.push(placa + ' → ' + (cp.valores.unidade || '?'));
+    let mudancas;
+    if (aplicar) {
+      const feitas = _gravarCamposTermo_(aba, linhaDe[placa], cab, idx, cp.valores, placa, 'Revisão dos termos de tombamento', email, hist);
+      mudancas = feitas.map(f => f.coluna + (f.pulada ? ' (fórmula, não gravada)' : '') + ': ' + (f.antes || '(vazio)') + ' → ' + f.depois);
+    } else {
+      const lv = base[linhaDe[placa] - 1];
+      mudancas = Object.keys(cp.valores).filter(k => idx[k] !== undefined && cp.valores[k] &&
+        String(lv[idx[k]] === null ? '' : lv[idx[k]]).trim() !== String(cp.valores[k]).trim() &&
+        !(k === 'tombamento' && String(lv[idx[k]]).replace(/\D/g, '') === cp.valores[k]))
+        .map(k => (cab[idx[k]] || k) + ': ' + (_txt_(lv[idx[k]]) || '(vazio)') + ' → ' + cp.valores[k]);
+    }
+    if (mudancas.length) { resumo.mudaram++; resumo.celulas += mudancas.length; }
+    saida.push([cp.valores.unidade, cp.regra, cp.conferir || !cp.valores.unidade ? 'SIM' : '', mudancas.join(' | ').substring(0, 4000)]);
+  }
+  rev.getRange(2, cIni + 1, saida.length, extras.length).setValues(saida);
+  if (hist.length) { const ah = _abaHistoricoUnidade_(ss); ah.getRange(ah.getLastRow() + 1, 1, hist.length, hist[0].length).setValues(hist); }
+
+  let gest = '';
+  if (aplicar) {
+    const g = ss.getSheetByName(CONFIG.ABA_GESTORES);
+    if (g) {
+      const troca = { 'SEOP/COE-CE': 'SEOP/NOE-CE', 'CR-CE': 'CORREG-CE' }, gv = g.getDataRange().getValues(), gf = g.getDataRange().getFormulas();
+      for (let r = 0; r < gv.length; r++) for (let c = 0; c < gv[r].length; c++) {
+        const t = String(gv[r][c] || '').trim();
+        if (troca[t] && !gf[r][c]) { g.getRange(r + 1, c + 1).setValue(troca[t]); gest += t + '→' + troca[t] + ' (' + g.getRange(r + 1, c + 1).getA1Notation() + ') '; }
+      }
+    }
+    SpreadsheetApp.flush(); limparCache();
+    _registrar_(email, 'Revisão dos termos de tombamento', '', 'OK', resumo.mudaram + ' viatura(s), ' + resumo.celulas + ' célula(s); Gestores: ' + (gest || 'sem troca'));
+  }
+  Logger.log((aplicar ? 'APLICADO' : 'SIMULAÇÃO') + ': ' + resumo.linhas + ' termos válidos; ' + resumo.mudaram + ' viatura(s) com mudança; ' + resumo.celulas + ' célula(s).');
+  Logger.log('Para conferir (' + resumo.conferir.length + '): ' + resumo.conferir.join('; '));
+  Logger.log('Não aplicadas (' + resumo.puladas.length + '): ' + resumo.puladas.join(', '));
+  if (gest) Logger.log('Gestores: ' + gest);
+  return resumo;
 }
