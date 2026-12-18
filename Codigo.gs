@@ -13371,3 +13371,34 @@ function repararAcTombamento() {
   _registrar_(email, 'Reparo da AC (Unidade SIPAC)', '', 'OK', 'AC1 virou texto; ' + preenchidas + ' célula(s) preenchidas; histórico: ' + corrigidas + ' corrigida(s), ' + removidas + ' sem mudança removida(s)');
   Logger.log('AC1 era fórmula: ' + (f1 ? 'sim' : 'não') + ' | AC preenchidas: ' + preenchidas + ' | histórico corrigido: ' + corrigidas + ', removido: ' + removidas + ' | BU na coluna ' + (iBU + 1));
 }
+
+/**
+ * Anexa termos de tombamento a partir de links diretos (ex.: link temporário do Dropbox), pelo editor,
+ * com o mesmo caminho da ficha (anexarDocumento): confere a placa, grava PLACA.pdf na pasta
+ * TOMBAMENTO, troca o link e atualiza AC/AF/AG/BC com histórico. Uso: preencher a lista e rodar.
+ */
+const TERMOS_POR_LINK = {
+  // 'PLACA': 'https://link-direto-do-pdf'
+};
+function anexarTermosPorLinkNoEditor() {
+  _soDono_('anexarTermosPorLinkNoEditor');
+  const dono = _contaGoogle_();
+  const lista = Object.keys(TERMOS_POR_LINK);
+  if (!lista.length) { Logger.log('Preencha TERMOS_POR_LINK antes de rodar.'); return; }
+  const s = _abrirSessao_({ email: dono, nome: 'Manutenção (editor)', lotacao: '', perfil: 'Administrador' });
+  try {
+    lista.forEach(placa => {
+      let resp = null;
+      for (let t = 1; t <= 3; t++) {
+        try { resp = UrlFetchApp.fetch(TERMOS_POR_LINK[placa], { muteHttpExceptions: true, followRedirects: true }); if (resp.getResponseCode() === 200) break; }
+        catch (e) { resp = null; }
+        Utilities.sleep(1500 * t);
+      }
+      if (!resp || resp.getResponseCode() !== 200) { Logger.log(placa + ': download falhou (HTTP ' + (resp ? resp.getResponseCode() : 'sem resposta') + ')'); return; }
+      const bytes = resp.getContent();
+      if (String.fromCharCode.apply(null, bytes.slice(0, 4)) !== '%PDF') { Logger.log(placa + ': o link não devolveu um PDF.'); return; }
+      const r = anexarDocumento(s.token, placa, 'tombamento', Utilities.base64Encode(bytes), placa + '.pdf (SIPAC, ' + Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy') + ')');
+      Logger.log(placa + ': ' + (r && r.ok ? 'OK — ' + (r.detalhe || r.msg || '') : 'ERRO — ' + (r && r.erro)));
+    });
+  } finally { CacheService.getScriptCache().remove('sessao_' + s.token); }
+}
